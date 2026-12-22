@@ -56,3 +56,7 @@ shared/gen/
 server/agent-runtime/src/generated/
 ## Python egg-info
 *.egg-info/
+
+# v3 artifacts
+client/web/tsconfig.tsbuildinfo
+server/agent-runtime/data/

@@ -1,0 +1,313 @@
+# Multi-agent-IM v3.0 工程单（Work Order）
+
+> 撰写日期：2026-12-22
+> 依据：[POSITIONING-V3.md](POSITIONING-V3.md)（v3.1 定位）· [demos/v31-prototype](../demos/v31-prototype/)（可交互原型）
+> 目标：把"AI 版飞书"的最小闭环（原型里的 9 个场景）做成**能实际使用的系统**。
+
+---
+
+## 1. 范围
+
+### v3.0 做什么
+
+| 模块 | 内容 |
+|---|---|
+| 员工 | 员工名录 / 身份名片、三步「新建员工 → 安置」向导、安置管理（重新安置 / 下线） |
+| 通讯 | 项目组（唯一群主）、私聊、消息、历史、@路由（@谁触发谁 · 未 @ 群主兜底）、Agent 互 @ 接力 + 防环（深度 3） |
+| 协作 | 督促 / 巡检（只唤醒群主，可调间隔，连续无进展升级提醒人类）、群公告 / 共享工作区 |
+| 上下文 | 压缩 / 归档（markdown）/ 重置；斜杠命令 |
+| 办公室 | 三区状态（办公 / 对话 / 休闲底部固定队列）+ 实时动态 + 运维（重启网关 / 配置版本化与校验 / 模型模板 / 渠道） |
+| 适配器 | 适配器协议 + **local-dev 适配器**（DeepSeek 驱动的本地模拟员工，OpenClaw 未安装时先用它跑通）+ **OpenClaw 适配器**（chat + provision，装好 OpenClaw 后启用）+ **Claude Code 工人适配器**（复用现有 `claude_code_cli`，真实执行） |
+| 前端 | 以原型 UI 为设计基准，在 `client/web` 实现正式界面 |
+
+### v3.0 不做什么（留给 v3.1+）
+
+- Hermes 适配器、Codex 适配器、其他平台（Grok Bot / Antigravity / Trae / Workbuddy / DeepSeek Harness）
+- 审批往返（原型/现有系统均为占位）、资产层、团队层（练虾 / 灵魂赋能）
+- 移除旧 `agent-runtime` 的推理引擎 / WorkflowEngine（先停用不放主线，避免破坏现有测试）
+
+---
+
+## 2. 架构决策（ADR）
+
+| # | 决策 | 理由 |
+|---|---|---|
+| 1 | **im-core 继续做 IM 核心**（Go）；新增 v3 API 与路由内核 | 现有 WS Hub / 消息落库 / 任务 / 审计 / 熔断可复用 |
+| 2 | **`agent-runtime` 转为 Adapter Host**（Python）：承载适配器协议与外部平台对接，不再承担"平台内大脑"职责 | 已有 `claude_code_cli` / connector 基类可复用；Python 便于调 DeepSeek SDK / 子进程 |
+| 3 | 员工 = `agents` 表扩列；安置 = 新表 `placements` | 少动现有外键（tasks.assignee_id 等引用 agents） |
+| 4 | 群聊复用 `channels`（type=group / project），成员复用 `channel_members`；新增频道设置列（群主 / 公告 / 督促 / 上下文用量） | 兼容现有 WS 与历史消息 |
+| 5 | **路由在 im-core 决定**；Adapter Host 只负责"把消息送进外部员工 + 把回复/事件送回" | 路由规则（@定向 / 群主兜底 / 防环）是 IM 的职责 |
+| 6 | 事件：Adapter Host → Redis `events:agent` → im-core 订阅 → WebSocket 推送 `agent_event` | 现有 `EventBus` 设计即此，补上接线 |
+| 7 | **OpenClaw 未安装时用 `local-dev` 适配器验收**：它把员工安置到本机目录（写 `SOUL.md` + 角色文档），回复由 DeepSeek API 生成 | 现在就能真正用；OpenClaw 适配器按 CLI 约定实现，装上即可切换 |
+| 8 | 前端设计系统从原型迁移（同一套 CSS token / 组件类），在 `client/web`（React + Vite + Zustand）实现 | 原型已定稿并被确认，避免再做一套视觉 |
+
+---
+
+## 3. 数据模型（`deploy/migrations/02-v3.sql`）
+
+> 现有表见 `deploy/init-scripts/01-init-db.sql`。以下为新增 / 扩列（均幂等，`IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`）。
+
+```sql
+-- 1) 员工扩展（agents 原表已含 name/role/department/status/identity/persona/connector_*）
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS platform       VARCHAR(30) DEFAULT 'openclaw';  -- openclaw | hermes | claude_code | local_dev
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS en_name        VARCHAR(100);
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS tags           JSONB DEFAULT '[]';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS soul           TEXT DEFAULT '';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS avatar_emoji   VARCHAR(16) DEFAULT '🦞';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS avatar_grad    VARCHAR(200) DEFAULT '';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS role_docs      JSONB DEFAULT '[]';             -- ["角色设定.md", ...]
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS is_real_worker BOOLEAN DEFAULT FALSE;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS active_since   BIGINT DEFAULT 0;                -- 最近一次开始忙碌的时间戳(ms)
+
+-- 2) 安置（员工 ↔ 外部实例的绑定）
+CREATE TABLE IF NOT EXISTS placements (
+    id                 UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    agent_id           UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    platform           VARCHAR(30) NOT NULL,
+    endpoint           VARCHAR(500) NOT NULL,          -- 例如 localdev://employees/<id> / openclaw://local/agent-x / cli://local/claude-code
+    workspace          VARCHAR(500),
+    channels           JSONB DEFAULT '["内部 IM"]',
+    model_template_id  UUID,
+    credential_ref     VARCHAR(200),
+    status             VARCHAR(20) NOT NULL DEFAULT 'active',   -- active | offline | error
+    config             JSONB DEFAULT '{}',
+    provisioned_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (agent_id)
+);
+
+-- 3) 频道扩展（项目组设置）
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS owner_id         UUID REFERENCES agents(id);   -- 群主 / 主 R（唯一）
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS announcement     JSONB DEFAULT '{}';          -- {title, path, docs:[...]}
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS context_tokens   INT DEFAULT 0;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS context_limit    INT DEFAULT 200000;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS nudge_enabled    BOOLEAN DEFAULT FALSE;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS nudge_interval   INT DEFAULT 30;              -- 秒
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS nudge_checks     INT DEFAULT 0;
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS nudge_last_run   TIMESTAMPTZ;
+
+-- 4) 消息扩展（路由标签 / 工具卡 / 真实 CLI 元数据 / 接力信息）
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS meta JSONB DEFAULT '{}';
+
+-- 5) 归档（资产雏形）
+CREATE TABLE IF NOT EXISTS archives (
+    id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    channel_id  UUID NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    name        VARCHAR(300) NOT NULL,
+    markdown    TEXT NOT NULL,
+    tokens      INT DEFAULT 0,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 6) 配置模板库（模型 / 渠道；平台只存配置，不下场推理）
+CREATE TABLE IF NOT EXISTS config_templates (
+    id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    kind        VARCHAR(20) NOT NULL CHECK (kind IN ('model', 'channel')),
+    name        VARCHAR(120) NOT NULL,
+    provider    VARCHAR(60),
+    model       VARCHAR(120),
+    note        VARCHAR(300),
+    config      JSONB DEFAULT '{}',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 7) 核心配置（JSON 文本 + 版本历史）
+CREATE TABLE IF NOT EXISTS core_config (
+    id          INT PRIMARY KEY DEFAULT 1,
+    body        JSONB NOT NULL DEFAULT '{}',
+    version     INT NOT NULL DEFAULT 1,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS core_config_versions (
+    id          SERIAL PRIMARY KEY,
+    version     INT NOT NULL,
+    body        JSONB NOT NULL,
+    note        VARCHAR(200),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+种子数据（`scripts/seed-v3-demo.sql`）：7 个员工（辛西亚 / 斯特拉 / 盖茨 / 萨默 / 奥利维亚 / 艾米丽 / Claude Code）、3 个项目组、4 份模板、初始群公告与消息。
+
+---
+
+## 4. API 契约（v3.0）
+
+### 4.1 员工 / 安置（im-core REST）
+
+| Method | Path | 说明 |
+|---|---|---|
+| GET | `/api/employees` | 员工名录（含 placement、状态、tags） |
+| POST | `/api/employees` | 创建员工并安置：`{name, role, team, persona, soul, platform, model_template_id, channels[], docs[], workspace?, permission?}` → 调 Adapter Host provision → 写 agents + placements → 可选 `channel_id` 加入项目组 |
+| GET | `/api/employees/{id}` | 身份名片（含角色文档、灵魂设定、安置信息） |
+| PATCH | `/api/employees/{id}` | 编辑基础信息 |
+| POST | `/api/employees/{id}/redeploy` | 重新安置 |
+| DELETE | `/api/employees/{id}` | 下线（placement 置 offline，从频道移除） |
+
+### 4.2 会话 / 消息
+
+| Method | Path | 说明 |
+|---|---|---|
+| GET | `/api/conversations` | 项目组 + 私聊列表（含最后一条消息、未读数） |
+| POST | `/api/conversations` | 新建项目组：`{name, owner_id, member_ids[], announcement}` |
+| GET | `/api/conversations/{id}/messages?limit=50` | 历史消息（meta 里带 route/relay/tool 卡） |
+| POST | `/api/conversations/{id}/messages` | `{content}` → 入库并走路由内核 |
+| GET / POST | `/api/conversations/{id}/members` | 成员 |
+| PATCH | `/api/conversations/{id}` | 改公告 / 群主 等 |
+
+> 现有 WebSocket `/ws` 继续使用：`message` / `subscribe` / `history`；新增下行事件 `agent_event`、`route_info`、`provision_progress`。
+
+### 4.3 督促 / 上下文 / 运维
+
+| Method | Path | 说明 |
+|---|---|---|
+| PATCH | `/api/conversations/{id}/nudge` | `{enabled, interval}` |
+| POST | `/api/conversations/{id}/nudge` | 立即督促一次 |
+| POST | `/api/conversations/{id}/context/{op}` | op = compress \| archive \| reset |
+| GET | `/api/conversations/{id}/archives` / `GET /api/archives/{id}` | 归档列表 / 下载 markdown |
+| GET | `/api/templates?kind=model` | 模型 / 渠道模板 |
+| GET / PUT | `/api/core-config` | 读 / 保存（校验 JSON，版本 +1，写版本历史） |
+| POST | `/api/ops/restart-gateway` | 重启网关（Adapter Host 下发） |
+
+### 4.4 Adapter Host 契约（`agent-runtime` 新增 `/adapters/...`）
+
+```python
+class AgentPlatformAdapter(Protocol):
+    name: str                                   # "local_dev" | "openclaw" | "claude_code" ...
+    capabilities: set[str]                      # {"chat","provision","events","sessions","ops"}
+    async def provision(self, spec: ProvisionSpec) -> Placement: ...
+    async def deprovision(self, placement_id: str) -> None: ...
+    async def send(self, placement: PlacementRef, envelope: MessageEnvelope) -> None: ...  # 异步：回复经事件回传
+    async def context_op(self, placement: PlacementRef, op: str) -> dict: ...
+    async def ops(self, placement: PlacementRef, op: str) -> dict: ...
+```
+
+- **MessageEnvelope**：`{id, channel_id, from, mentions[], content, routing{reason, group_owner}, context{announcement, recent_messages[]}, created_at}`（字段同原型 + POSITIONING-V3 §7.1）
+- **状态事件**（→ Redis `events:agent`）：`{employee_id, placement_id, state: thinking|working|done|error, activity, detail, message_id, ts}`
+- 回复回传：`POST {im-core}/api/messages/ingest`（带 `sender_employee_id`、`meta.route/relay`）——im-core 落库 + 广播 + 必要时继续接力
+
+**local-dev 适配器**：`provision` 在 `data/employees/<id>/` 写 `SOUL.md` + 角色文档；`send` 用 DeepSeek Chat API（`DEEPSEEK_API_KEY`）按 SOUL + 最近消息生成回复，走与外部平台一致的"先回事件后回消息"路径。
+**openclaw 适配器**：`provision` 调 `openclaw` CLI / 配置目录生成实例并绑定回连通道；`send` 走 OpenClaw 的会话接口。**本机未安装 OpenClaw 时该适配器返回 `unavailable`，前端提示并按 local-dev 运行。**
+**claude_code 适配器**：复用 `connector/claude_code_cli.py`（`claude -p - --output-format json --max-turns 4 --permission-mode acceptEdits`，cwd=workspace）。
+
+---
+
+## 5. 路由内核规则（im-core）
+
+1. 人类消息到达 → 解析 @（aliases = 姓名 / 英文名 / handle，大小写不敏感）→ `targets = mentions ∩ 频道员工`。
+2. 无 mentions：项目组 → `targets = [owner_id]`（群主兜底）；私聊 → 对方员工；无群主 → 不触发。
+3. 触发目标（去重、并发）→ 调 Adapter Host `send(envelope)`，human 消息 `meta.chips` 写路由说明。
+4. 员工回复入库后（`sender_type=agent`）→ 若内容里 @ 了其他员工：
+   - `depth + 1 > 3` → 写系统消息「⛔ 防环保护：接力深度已达上限 3/3」；不触发；
+   - 目标已在 `visited` 中 → 写系统消息跳过；否则继续触发（`meta.chips` 记 `深度 d/3`）。
+5. **agent 消息永不触发"全员"**；只按规则 4 接力。
+6. 触发链状态：`chain_id, depth, visited` 存内存（单实例）+ 写 `audit_logs`；单频道并发上限 4。
+7. 督促：im-core 每秒 tick；对 `nudge_enabled && now - nudge_last_run >= nudge_interval` 的项目组触发群主（普通信封 + `routing.reason="nudge"`）；群主的回复若发现卡住→@ 对应员工；连续无进展（`nudge_checks` 累加未恢复）→ 发系统告警。
+8. 上下文操作：`compress` = `context_tokens = max(900, tokens/2)`；`archive` = 生成 markdown 存 `archives`、清空消息、`context_tokens=0`；`reset` = 清空消息 + `context_tokens=0`。
+
+---
+
+## 6. 任务拆分（WBS）
+
+| ID | 任务 | 产出 | 估时 |
+|---|---|---|---:|
+| **P0-1** | 数据迁移 | `deploy/migrations/02-v3.sql` + `scripts/seed-v3-demo.sql` | 0.3d |
+| **P0-2** | 接口契约文档 | `docs/API-V3.md`（§4 细化） | 0.2d |
+| **P1-1** | im-core 领域模型 + 仓储 | `domain` / `repository`：Employee / Placement / Conversation 扩展 | 0.5d |
+| **P1-2** | 路由内核 + 防环 + 测试 | `service/router.go` + `router_test.go`（@定向 / 群主兜底 / 接力 / 防环 / 私聊） | 0.6d |
+| **P1-3** | 督促定时器 | `service/nudge.go` + 测试 | 0.3d |
+| **P1-4** | 上下文三档 + 归档 | `service/context_ops.go` + API | 0.3d |
+| **P1-5** | 员工 / 安置 API + WS 事件桥 | `handler/employee_handler.go`、`events_bridge.go`、WS `agent_event` | 0.6d |
+| **P1-6** | 配置模板 / 核心配置 / ops API | `handler/config_handler.go` | 0.3d |
+| **P2-1** | Adapter Host 协议 + 注册表 | `agent-runtime` `/adapters/*` API + `adapter_base.py` | 0.4d |
+| **P2-2** | local-dev 适配器（DeepSeek） | `adapters/local_dev.py`（provision / send / 事件） | 0.5d |
+| **P2-3** | OpenClaw 适配器 | `adapters/openclaw.py`（chat + provision + 降级） | 0.6d |
+| **P2-4** | Claude Code 工人适配器 | `adapters/claude_code.py`（复用 `claude_code_cli`） | 0.3d |
+| **P3-1** | 前端骨架 + 设计系统 | `client/web` 迁移原型 token / 布局（rail / sidebar / main / right） | 0.8d |
+| **P3-2** | 消息页（路由 / 接力 / 督促 / 上下文 / 斜杠命令 / 群公告） | React 组件 + store + WS | 1.0d |
+| **P3-3** | 通讯录 + 向导 + 名片 | 名录、3 步向导、安置动画、名片弹窗 | 0.8d |
+| **P3-4** | 龙虾办公室 + 运维弹窗 | 三区 / 底部休闲队列 / 动态 / 配置版本 | 0.6d |
+| **P4-1** | 联调 + 端到端验收 | 按 §7 剧本跑通；`scripts/run-v3.sh` 一键启动 | 0.5d |
+| **P4-2** | 回归测试 + 文档 | 现有 160 tests 不回归；README/运行说明更新 | 0.3d |
+
+**合计约 7.9 人日**（可按 P0 → P1 → P2 → P3 → P4 顺序推进，每阶段可验收）。
+
+---
+
+## 7. 验收标准（v3.0 剧本，对应原型 9 个场景）
+
+| # | 验收项 | 通过标准 |
+|---|---|---|
+| 1 | 启动 | `scripts/run-v3.sh` 起 PG/Redis + im-core + adapter-host + web；页面打开为冷色 Aurora 主题 |
+| 2 | 通讯录 / 名片 | 点任意卡片（含头像）打开名片：安置端点 / 角色文档 / 灵魂设定；可重新安置 / 下线 / 发消息 |
+| 3 | 新建员工 → 安置 | 3 步向导创建 → 真实调用 Adapter provision（local-dev 写目录 / OpenClaw 写实例）→ 员工入库并加入项目组 |
+| 4 | 路由 | @ 某人只触发他；不 @ 时群主响应；消息 meta 带路由标签 |
+| 5 | Agent 互 @ 接力 | 群主 → 盖茨 → 奥利维亚 → 萨默 逐层触发，深度 3/3 后拦截并提示防环 |
+| 6 | 督促 | 开督促后按间隔只唤醒群主；第 2 次能发现卡住员工并唤醒；连续无进展发系统告警 |
+| 7 | 上下文三档 | 压缩后 token 减半；归档生成可下载 markdown 并清空；重置需确认 |
+| 8 | 斜杠命令 | `/帮助 /压缩上下文 /归档 /重置 /切换模型 /切换技能 /统计用量` 均可用 |
+| 9 | 龙虾办公室 | 三区 + 底部休闲队列固定；刚开始忙的置顶第一位（FLIP 动画）；重启网关 / 配置版本化 |
+| 10 | 真实 Claude Code | @ClaudeCode 真实调用本机 `claude` CLI，回复带真实 turns / cost / 耗时 |
+| 11 | 回归 | 现有 Go / Python 单测不回归（`go test ./internal/... -short`、`pytest tests/`） |
+
+---
+
+## 8. 风险与未决
+
+| 风险 | 应对 |
+|---|---|
+| 本机未安装 OpenClaw，OpenClaw 适配器无法端到端联调 | v3.0 先以 `local-dev` 适配器验收；OpenClaw 适配器按 CLI 约定实现 + 单元测试，安装后联调 |
+| DeepSeek key 调用成本 / 延迟 | 仅 local-dev 适配器使用；设置 max_tokens / 超时；可切换为脚本回退 |
+| 现有 `agent-runtime` 改造引发回归 | 新 API 挂在 `/adapters/*` 前缀，不动现有 `/api/think` 等；逐步停用旧路径 |
+| 迁移与旧数据兼容 | 全部 `ADD COLUMN IF NOT EXISTS`；旧 agent 默认 `platform='openclaw'`、无 placement 时回退旧 connector 路径 |
+| 前端移植工作量大 | 以原型 HTML/CSS/JS 为蓝本逐组件移植；先跑通 P3-2 消息页再补其他 |
+
+---
+
+## 9. 开工顺序
+
+`P0 → P1 → P2 → P3 → P4`。每一步完成后跑对应测试与原型对照；P1-2 / P2-2 完成后即可用 curl 跑通"@ 路由 + 群主兜底 + 接力 + 防环"的接口级演示；P3 完成后进入界面验收。
+
+---
+
+## 10. 进度记录
+
+| 日期 | 完成项 | 说明 |
+|---|---|---|
+| 2026-12-22 | **P0-1 数据迁移** | `deploy/migrations/02-v3.sql`（agents 扩列 / placements / channels 群主·公告·督促·上下文 / messages.meta / archives / config_templates / core_config + 种子模板） |
+| 2026-12-22 | **P1-1（部分）领域模型** | `internal/domain/v3.go`（Employee / Placement / Announcement / ConversationSettings / MessageChip / MessageMeta）；`Message.Meta` 字段 |
+| 2026-12-22 | **P1-2 路由内核** | `internal/service/router.go` + `router_test.go`：@提及解析（姓名/英文名/handle/别名，保序去重）、人类消息路由（@定向 / 未@群主兜底 / 私聊直连）、Agent→Agent 接力 + 深度/visited 防环、督促目标、NudgeDue、CompressTokens、ChainRegistry；**24 个新单测通过**，既有 Go 单测无回归，`go vet` 干净 |
+| 2026-12-22 | **P1-1 仓储层** | `internal/repository/v3_store.go`：ListEmployees / GetEmployee / CreateEmployee（事务写 agents + placements，确保默认组织）/ UpdateEmployee / TouchPlacement / OfflineEmployee；GetChannelSettings / UpdateChannelSettings / GetChannelName；ListChannelMessages（JOIN 解析发送者名）/ DeleteChannelMessages；CreateArchive / ListArchives / GetArchive |
+| 2026-12-22 | **P1-4 上下文三档 + 归档** | `internal/service/v3_conversation.go` + `handler/conversation_v3_handler.go`：`PATCH/GET /api/conversations/{id}/nudge`、`POST /api/conversations/{id}/context/{compress\|archive\|reset}`、`GET /api/conversations/{id}/archives`、`GET /api/archives/{id}`；归档 markdown 生成（`BuildArchiveMarkdown` / `ArchiveFileName` / `FormatTokens`） |
+| 2026-12-22 | **P1-5（部分）员工 / 安置 API** | `internal/service/v3_employee.go` + `handler/employee_handler.go`：`GET/POST /api/employees`、`GET/PATCH/DELETE /api/employees/{id}`、`POST /api/employees/{id}/redeploy`；创建即登记安置（默认平台 openclaw、claude_code 视为真实工人、默认端点/头像/别名、可带 channel_id 自动拉群）；main.go 已挂载全部 v3 路由 |
+| 2026-12-22 | **测试** | 新增 service 层内存假实现单测（`v3_service_test.go`）+ handler 层 httptest 测试（`v3_handler_test.go`）；**路由 + 服务 + handler 共 54 个新单测 PASS**，全量 im-core 测试无回归，`go build` / `go vet` 干净 |
+| 2026-12-22 | **P1-3 督促定时器** | `internal/service/nudge_scheduler.go`（`NudgeScheduler`：`Tick` 扫描到期项目组→记录巡检→交给 `NudgeDispatcher` 下发；`Start` 后台 1s ticker；`NudgeNow` 手动立即督促；`LogNudgeDispatcher` 占位）；仓储 `ListDueNudges`（SQL 侧按 `nudge_enabled` + 间隔筛选）/ `RecordNudgeRun`（last_run + checks+1）；`POST /api/conversations/{id}/nudge`；main.go 在 DB 可用时启动定时器 |
+| 2026-12-22 | **P1-5 WS 事件桥** | `internal/service/events_bridge.go`（`NormalizeAgentEvent` 解析 agent-runtime EventBus 消息：`type=agent_event`、`payload.channel_id` 优先 / `channel:<id>:events` 兜底；`EventBridge.Run` 用 `PSubscribe` 订阅 `agent:*:events` + `channel:*:events`）；`Hub.BroadcastEvent` 按频道广播给 WS 客户端；main.go 在 Redis 可用时启动事件桥 |
+| 2026-12-22 | **P1-6 配置模板 / 核心配置** | `repository/v3_config_store.go`（`ListConfigTemplates`、`GetCoreConfig`、`SaveCoreConfig` 事务版本号 +1 并写版本历史、`ListCoreConfigVersions`）；`service/v3_config.go`（JSON 对象校验、note 截断 200 字符）；`handler/config_handler.go`：`GET /api/templates?kind=`、`GET/PUT /api/core-config`、`GET /api/core-config/versions`；main.go 挂载路由 |
+| 2026-12-22 | **测试（本轮）** | 新增 **29 个单测**（service 24：督促定时器 Tick/NudgeNow/错误隔离、事件桥 Normalize/防误判、配置服务校验与版本；handler 5：POST nudge、模板/核心配置接口、Hub 广播）；全量 **88 个 PASS**，`go build` / `go vet` 干净 |
+| 2026-12-22 | **P2-1 Adapter Host 协议 + 注册表** | `src/adapters/base.py`（`AgentPlatformAdapter` 协议：provision / deprovision / send / context_op / ops；`AdapterContext` 注入 emit_event / send_reply；`build_reply` / `make_event` / 信封工具；`AdapterUnavailableError` 等）；`adapters/host.py`（`AdapterHost.handle_post` 路由 `/adapters/{name}/{action}`，`list_adapters`，`from_env()` 注入 Redis 事件发布 + im-core 回复回传）；`grpc_server.py` 挂载 `GET /adapters`、`POST /adapters/*` |
+| 2026-12-22 | **P2-2 local_dev 适配器** | `src/adapters/local_dev.py`：provision 在 `data/adapters/employees/<id>/` 写 SOUL.md + 角色文档；send 走注入 `llm_fn` → DeepSeek Chat API（httpx，`DEEPSEEK_API_KEY`）→ 确定性兜底回复；发 thinking / agent_done 事件并回传回复（带 chain meta） |
+| 2026-12-22 | **P2-3 OpenClaw 适配器** | `src/adapters/openclaw.py`：HTTP 网关模式（placement.config.base_url / `OPENCLAW_BASE_URL`，POST `{base}/agent/think`，Bearer `OPENCLAW_API_KEY`）；CLI 可用时 provision 写工作区；未安装且未配置网关 → `health_check=False`，provision/send 抛 `AdapterUnavailableError`（Host → 503 + `unavailable:true`）；实测本机列表：`openclaw: available=False` |
+| 2026-12-22 | **P2-4 Claude Code 工人适配器** | `src/adapters/claude_code.py`：`claude -p - --output-format json --max-turns N --permission-mode acceptEdits`（prompt 走 stdin，cwd=workspace）；`parse_claude_cli_output` 容错解析；回复 meta `real=true` + `tool_blocks`（turns / cost / 耗时）；runner 可注入便于测试；本机 `claude` CLI 可用 → `available=True` |
+| 2026-12-22 | **im-core 回复回传（ingest）** | `POST /api/messages/ingest`（`handler/ingest_handler.go`）：校验 channel_id / sender_id / content / sender_type，构造 `domain.Message`（含 `meta`）交给 Hub 广播（落库 + WS）；`MessageService.PersistMessage` 写入 `messages.meta`，`GetChannelHistory` 读回 meta |
+| 2026-12-22 | **测试（P2）** | Python 新增 **26 个适配器/Host 单测**（`tests/test_adapters.py`）：注册表、信封/回复工具、docs 写入、local_dev provision/send（注入 LLM / 兜底 / DeepSeek HTTP / 失败回退）、OpenClaw 不可用与 HTTP 网关、Claude Code 成功/错误/非 JSON/runner 异常、Host 路由与错误码（400/404/501/503）；全量 Python **186 passed, 6 skipped**；Go 新增 5 个 ingest 单测，全量 **93 PASS**，`go build` / `go vet` 干净 |
+
+| 2026-12-22 | **v3 调度接线（im-core）** | `internal/service/v3_dispatcher.go`：`V3Dispatcher.DispatchHumanMessage`（`ResolveHumanMessage` → 查员工/安置 → `HTTPAdapterSender` POST `{ADAPTER_HOST_URL}/adapters/{platform}/send`，信封含 `to_employee / from / content / routing / context / chain`）+ `route_info` 事件；`DispatchAgentMessage`（`ResolveAgentReply` → 接力 / 防环系统消息，接力链快照存 `ChainRegistry.PutForTarget/GetForTarget`，含重启后按 meta 重建的降级）；`DispatchNudge`（群主督促真实下发）；`main.go` 用 v3 路由替换旧的"全员 Think"派发，`NudgeDispatcher` 改为真实下发，`/api/messages/ingest` 挂 `AgentFollowup` 接力；`repository.GetChannelRoutingInfo`；`domain.ChannelRoutingInfo` |
+| 2026-12-22 | **测试（调度接线）** | Go 新增 **24 个单测**（dispatcher：@定向 / 群主兜底 / 无主不触发 / 无安置跳过 / 接力 / visited 防环 / 深度 3 拦截 / 无 meta 新链 / 注册表缺失降级 / 督促下发 / 信封构建 / HTTP sender 200·503·不可达 / ChainRegistry target 快照；ingest followup 异步触发）；全量 Go **117 PASS**，`go build` / `go vet` 干净 |
+
+| 2026-12-22 | **P3 前端迁移（React）** | `client/web/src/v3/`：`types.ts` / `api.ts`（v3 REST 客户端，X-User-ID + Authorization）/ `store.ts`（Zustand：员工、频道、消息、设置、归档、route_info、事件流、agentActivity）/ `useV3Socket.ts`（`/ws?user_id=&username=`，重连 + 订阅）/ `icons.tsx` / `ui.tsx` / `ChatView.tsx`（@提及浮层、/ 斜杠命令、接力·防环 chips、tool_blocks、真实 CLI 徽章、督促开关+间隔+立即督促、上下文三档、群公告条）/ `RightPanel.tsx`（公告+文档+上下文用量+归档预览/下载+群主；成员；动态）/ `DirectoryView.tsx` + `modals.tsx`（身份名片 / 三步新建员工向导 / 新建项目组 / 核心配置编辑器+版本历史 / 模型模板 / 归档预览）/ `OfficeView.tsx`（统计块、办公区/对话区、底部休闲 Dock、动态、运维入口）；`App.tsx` 改为挂载 `<V3App/>`；`vite.css` 拷入原型设计系统（`v3.css` + 少量补充）；`index.html` 去掉旧 `text-white` body 类；vite `/api` 代理改为 im-core `:8080` |
+| 2026-12-22 | **后端补充** | `PATCH /api/conversations/{id}`（修改群主 / 群公告）+ `ConversationV3Service.UpdateSettings` + 单测；修复 7 个既有前端 TS 报错（`AgentsPage` / `ChatPage`），`npm run build`（tsc -b + vite build）全绿；`npm test` 4 passed |
+| 2026-12-22 | **前端验证** | 用临时 REST mock（8080）+ Vite dev（5173）在真实浏览器（Playwright）逐屏检查：消息页 / 通讯录 / 身份名片 / 新建员工向导 / 龙虾办公室 均正常渲染真实 API 数据（WS 未接时自动重连，不崩溃）；控制台无应用异常 |
+
+| 2026-12-22 | **P4-1 安置 provision 联动** | `internal/service/v3_provisioner.go`：`Provisioner` 接口 + `HTTPAdapterSender.Provision`（POST `{ADAPTER_HOST_URL}/adapters/{platform}/provision`；503 → `ErrAdapterUnavailable`）；`EmployeeService.Create / Redeploy` 先调 provision 写工作区（SOUL.md / 角色文档）再用返回值补齐 placement（endpoint / workspace / channels / config / status），失败不落库；handler 把 `ErrAdapterUnavailable` 映射为 503 + `unavailable:"true"`；main.go 注入 `adapterSender`；前端向导对 unavailable 给出「可改选 local_dev」提示 |
+| 2026-12-22 | **P4-2 种子数据 + 一键启动** | `scripts/seed-v3-demo.sql`（幂等：默认组织、dev 用户固定 UUID `11111111-…`、7 员工（6 local_dev + Claude Code 真实工人）、placements、2 个项目组含 owner/群公告、成员、3 条带 meta 的初始消息）；`deploy/migrations/02-v3.sql` 增加 `messages_default` DEFAULT 分区（修复原 init 只有 2024-06 分区、无法写入当前时间消息的问题）；`scripts/run-v3.sh`（docker compose 起 infra → psql 应用迁移+种子 → im-core / agent-runtime → vite dev） |
+| 2026-12-22 | **P4-3 前端 DEV 用户对齐** | `DEV_USER_ID = 11111111-1111-1111-1111-111111111111`（与种子用户一致）作为未登录时的默认 `X-User-ID` 与 WS `user_id`；`npm run build`（tsc + vite）全绿 |
+| 2026-12-22 | **测试（P4 本轮）** | Go 新增 **8 个 provisioner 单测**（Create 调 provision 并补齐 placement / provision 失败不落库 / unavailable 包装 / Redeploy 再 provision / HTTP Provision 200·503·400 / applyProvisionResult 部分字段与 nil 安全）；全量 Go **126 PASS**、Python **186 passed, 6 skipped**、前端 `npm test` 4 passed、`npm run build` 通过，`go build` / `go vet` 干净 |
+
+| 2026-12-23 | **P4 真机端到端联调（通过）** | Docker 启动 PG/Redis（镜像经 `docker.1panel.live` 拉取后 tag 为 `pgvector/pgvector:pg16` / `redis:7-alpine`）；应用迁移 + 种子；启动 im-core(:8080) / agent-runtime Adapter Host(:50051) / vite(:5173)。真实浏览器（Playwright）验证：① UI 加载种子数据 + WS 实时连接；② 发「@辛西亚 …」→ DeepSeek 回复 + 回复里 @盖茨 → 自动接力盖茨回复；③ @ClaudeCode → 本机 claude CLI 真实回复（`真实 CLI` 徽章 + `claude -p · 1 turns · $0.0936 · 0.6s` 工具卡）；④ 「立即督促」→ 系统消息「📋 督促巡检 #1 → 群主 辛西亚」+ 群主巡检回复 + @盖茨 接力；⑤ 不 @ 发消息 → 「路由 · 未 @ → 群主兜底：辛西亚」；⑥ 龙虾办公室实时三区/动态流（有人类对话期间 对话中 3 人、实时动态「开始思考/完成回复/路由」）；⑦ API：`context/compress` 18400→9200；`POST /api/employees`(local_dev) 经 Adapter Host 在 `data/adapters/employees/<id>/` 写出 `SOUL.md` + 角色文档；`POST /api/employees`(openclaw) → 503 + `unavailable:"true"` |
+| 2026-12-23 | **联调中发现并修复** | ① `ListDueNudges` SQL：`$1` 需显式 `::timestamptz`（否则报 `timestamp with time zone <= interval`，督促定时器每秒报错）；② 系统消息 `sender_id` 需为 UUID（`messages.sender_id` 为 UUID NOT NULL）→ 防环/督促系统消息改用 `00000000-0000-4000-8000-000000000000`，落库成功；③ 关闭 v2 `AutonomyManager`（每 3 分钟唤醒空闲 Agent 已被 v3 督促取代，且触发旧 `/api/agents` 报错） |
+
+**联调后待办（v3.1）**：
+- 审批往返：Adapter 发 `approval_needed` 事件 → 前端 ApprovalCard → 回传决定（当前 HIGH 风险操作在适配器侧直接执行）
+- Hermes 适配器（wrapper 服务）+ Codex 适配器
+- 前端「新建项目组」联调确认（PATCH `/api/conversations/{id}` 设 owner/公告已就绪）；成员状态改用最近 agent_event 判断（当前 idle 逻辑够用）
+- 开放接口 JWT 鉴权（当前 dev 经 vite 代理直连 im-core，无鉴权）
