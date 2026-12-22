@@ -47,7 +47,18 @@ Multi-agent-IM/
 └── .github/workflows/test.yml    #   CI: Go单测 + Python单测 + 集成测试
 ```
 
-## 当前阶段: ✅ v2 架构迁移全部完成 (2026-06-10)
+## 当前阶段: v3.0-alpha「AI 版飞书」✅ 已真机联调 (2026-12-23)
+
+> 定位回调：本平台 = AI 原生 IM（通讯层 + 适配器接入层 + 安置控制面），不是模型平台/Agent 框架。
+> 详见 [docs/POSITIONING-V3.md](docs/POSITIONING-V3.md)（定位 v3.1）· [docs/V3-WORK-ORDER.md](docs/V3-WORK-ORDER.md)（工程单 + §10 进度）· [docs/HANDOVER.md](docs/HANDOVER.md)（新机器测试交接）。
+> 一键启动：`bash scripts/run-v3.sh` → http://localhost:5173 （种子：绘本相册项目 / 群主辛西亚 / Claude Code 工人）。
+> 现状：平台内核（Go im-core）、v3 前端（client/web/src/v3）、Adapter Host（agent-runtime /adapters/*）、
+> Claude Code 工人（真实本机 claude CLI）、local_dev（DeepSeek 替身）已真连；
+> OpenClaw 适配器已写但未联调（本机未装）；Hermes 未做 v3 适配器。
+
+---
+
+## 历史阶段: ✅ v2 架构迁移全部完成 (2026-06-10)
 
 > Phase 0-6 + v2 架构升级 7 个 Phase 全部交付。
 > 从"内置推理引擎"成功迁移到"外部Agent框架代理"，AI员工现在能真正干活。
