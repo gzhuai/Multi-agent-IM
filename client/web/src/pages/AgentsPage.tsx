@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { useAgentStore } from "../stores/agentStore";
-import { useAuthStore } from "../stores/authStore";
 import { SoulRadar } from "../components/SoulRadar";
 import { MemoryPanel } from "../components/MemoryPanel";
 import { FrameworkCompare } from "../components/FrameworkCompare";
@@ -31,7 +30,6 @@ const personalityPresets = [
 
 export function AgentsPage() {
   const agents = useAgentStore((s) => s.agents);
-  const token = useAuthStore((s) => s.token);
   const [showCreate, setShowCreate] = useState(false);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({
@@ -76,7 +74,7 @@ export function AgentsPage() {
       });
       if (resp.ok) {
         const data = await resp.json();
-        useAgentStore.getState().setAgents([...agents, { id: data.id, name: data.name, displayName: data.display_name || data.name, role: data.role || "", department: data.department || "", status: "OFFLINE" }]);
+        useAgentStore.getState().setAgents([...agents, { id: data.id, name: data.name, displayName: data.display_name || data.name, role: data.role || "", department: data.department || "", status: "OFFLINE", currentActivity: "", taskCount: 0, priorityTasks: 0 }]);
         setShowCreate(false);
         setForm({ name: "", display_name: "", role: "", department: "", background: "", preset: 0, connector_type_v2: "anthropic_agent", connector_model: "claude-sonnet-4-6" });
       }
@@ -152,7 +150,7 @@ export function AgentsPage() {
                     <p className="text-sm text-surface-muted mt-0.5">{agent.role} · {agent.department}</p>
                     {/* Mini skill bar */}
                     <div className="mt-3 flex gap-1.5">
-                      {["分析", "沟通", "决策", "创造"].map((skill, si) => (
+                      {["分析", "沟通", "决策", "创造"].map((_skill, si) => (
                         <div key={si} className="flex-1 h-1 rounded-full bg-surface-gray overflow-hidden">
                           <div className={`h-full rounded-full bg-gradient-to-r ${gradient}`}
                             style={{ width: `${40 + Math.random() * 50}%` }} />
@@ -307,7 +305,7 @@ export function AgentsPage() {
                         ))}
                       </div>
                     )}
-                    {retrospectResult.candidate_core_memories && Array.isArray(retrospectResult.candidate_core_memories) && (retrospectResult.candidate_core_memories as string[]).length > 0 && (
+                    {Array.isArray(retrospectResult.candidate_core_memories) && (retrospectResult.candidate_core_memories as string[]).length > 0 && (
                       <div>
                         <span className="text-[11px] text-surface-muted uppercase tracking-wider">候选核心记忆</span>
                         {(retrospectResult.candidate_core_memories as string[]).map((m: string, i: number) => (

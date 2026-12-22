@@ -1,0 +1,139 @@
+// v3 API 客户端：统一 fetch 封装（带 X-User-ID / Authorization），路径走 /api（vite 代理到 im-core）。
+
+import { useAuthStore } from "../stores/authStore";
+import type {
+  Announcement,
+  Archive,
+  Channel,
+  ChannelMember,
+  ChatMessage,
+  ConfigTemplate,
+  ContextOpResult,
+  ConversationSettings,
+  CoreConfig,
+  CoreConfigVersion,
+  CreateChannelRequest,
+  CreateEmployeeRequest,
+  Employee,
+  NudgeNowResult,
+} from "./types";
+
+// v3 dev 默认用户（与 scripts/seed-v3-demo.sql 中的 users.id 一致；未登录时使用）
+export const DEV_USER_ID = "11111111-1111-1111-1111-111111111111";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const { token, userId, username } = useAuthStore.getState();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const uid = userId || DEV_USER_ID;
+  if (uid) headers["X-User-ID"] = uid;
+  if (username) headers["X-Username"] = username;
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  let resp: Response;
+  try {
+    resp = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new ApiError(0, `无法连接服务：${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  const text = await resp.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    if (data && typeof data === "object" && data !== null) {
+      const obj = data as Record<string, unknown>;
+      if (typeof obj.error === "string") msg = obj.error;
+      else if (typeof obj.message === "string") msg = obj.message;
+    }
+    throw new ApiError(resp.status, msg);
+  }
+  return data as T;
+}
+
+const get = <T>(path: string) => request<T>("GET", path);
+const post = <T>(path: string, body: unknown) => request<T>("POST", path, body);
+const patch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body);
+const put = <T>(path: string, body: unknown) => request<T>("PUT", path, body);
+const del = <T>(path: string) => request<T>("DELETE", path);
+
+const enc = encodeURIComponent;
+
+export interface UpdateEmployeePatch {
+  name?: string;
+  role?: string;
+  team?: string;
+  soul?: string;
+  model?: string;
+  tags?: string[];
+  role_docs?: string[];
+}
+
+export const api = {
+  employees: {
+    list: () => get<{ employees: Employee[] }>("/api/employees").then((r) => r.employees ?? []),
+    get: (id: string) => get<Employee>(`/api/employees/${enc(id)}`),
+    create: (req: CreateEmployeeRequest) => post<Employee>("/api/employees", req),
+    update: (id: string, body: UpdateEmployeePatch) => patch<Employee>(`/api/employees/${enc(id)}`, body),
+    offline: (id: string) => del<{ ok: boolean }>(`/api/employees/${enc(id)}`),
+    redeploy: (id: string) => post<Employee>(`/api/employees/${enc(id)}/redeploy`, {}),
+  },
+  channels: {
+    list: (userId: string) =>
+      get<{ channels: Channel[] }>(`/api/channels?user_id=${enc(userId)}`).then((r) => r.channels ?? []),
+    members: (id: string) =>
+      get<{ members: ChannelMember[] }>(`/api/channels/${enc(id)}/members`).then((r) => r.members ?? []),
+    create: (req: CreateChannelRequest) => post<{ id: string; name: string; type?: string }>("/api/channels", req),
+  },
+  messages: {
+    history: (channelId: string) =>
+      get<{ messages: ChatMessage[] }>(`/api/messages?channel_id=${enc(channelId)}`).then((r) => r.messages ?? []),
+  },
+  conversation: {
+    settings: (id: string) => get<ConversationSettings>(`/api/conversations/${enc(id)}/nudge`),
+    setNudge: (id: string, body: { enabled?: boolean; interval?: number }) =>
+      patch<ConversationSettings>(`/api/conversations/${enc(id)}/nudge`, body),
+    nudgeNow: (id: string) => post<NudgeNowResult>(`/api/conversations/${enc(id)}/nudge`, {}),
+    contextOp: (id: string, op: "compress" | "archive" | "reset") =>
+      post<ContextOpResult>(`/api/conversations/${enc(id)}/context/${op}`, {}),
+    archives: (id: string) =>
+      get<{ archives: Archive[] }>(`/api/conversations/${enc(id)}/archives`).then((r) => r.archives ?? []),
+    archive: (archiveId: string) => get<Archive>(`/api/archives/${enc(archiveId)}`),
+    update: (id: string, body: { owner_id?: string; announcement?: Announcement }) =>
+      patch<ConversationSettings>(`/api/conversations/${enc(id)}`, body),
+  },
+  templates: (kind?: string) =>
+    get<{ templates: ConfigTemplate[] }>(`/api/templates${kind ? `?kind=${enc(kind)}` : ""}`).then(
+      (r) => r.templates ?? [],
+    ),
+  coreConfig: {
+    get: () => get<CoreConfig>("/api/core-config"),
+    save: (body: Record<string, unknown>, note: string) => put<CoreConfig>("/api/core-config", { body, note }),
+    versions: () =>
+      get<{ versions: CoreConfigVersion[] }>("/api/core-config/versions").then((r) => r.versions ?? []),
+  },
+};
+
+export function errText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}

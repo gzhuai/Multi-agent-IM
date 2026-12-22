@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useChatStore } from "../stores/chatStore";
-import { useAuthStore } from "../stores/authStore";
 import { useWebSocket } from "../hooks/useWebSocket";
 
 const avatarGradients = [
@@ -30,7 +29,6 @@ export function ChatPage() {
   const activeChannel = channelId || "general";
   const channels = useChatStore((s) => s.channels);
   const messages = useChatStore((s) => s.messages[activeChannel] || []);
-  const displayName = useAuthStore((s) => s.displayName);
   const { subscribe, sendMessage } = useWebSocket();
   const [input, setInput] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -107,7 +105,7 @@ export function ChatPage() {
                       <span className="text-xxs bg-gradient-to-r from-purple-500/10 to-brand-500/10 text-brand-700 px-1.5 py-px rounded-full font-semibold border border-purple-200/50">AI</span>
                     )}
                     <span className="text-xxs text-surface-muted font-normal">
-                      {new Date(msg.timestamp * 1000 || msg.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
+                      {new Date(msg.timestamp * 1000).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
                     </span>
                   </div>
                 )}

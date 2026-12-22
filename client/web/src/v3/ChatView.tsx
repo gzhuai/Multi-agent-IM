@@ -1,0 +1,517 @@
+// v3 消息页：项目组 / 群主 / @路由 / 接力 chips / 督促 / 上下文三档 / 斜杠命令 / @提及
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { Icon } from "./icons";
+import { PlatformBadge, avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
+import { useV3Store } from "./store";
+import type { ChatMessage, Employee, MessageChip, RouteInfo, ToolBlock } from "./types";
+
+interface Props {
+  onOpenProfile: (empId: string) => void;
+  onOpenModels: () => void;
+}
+
+const SLASH_COMMANDS = [
+  { cmd: "/帮助", desc: "查看可用命令" },
+  { cmd: "/压缩上下文", desc: "压缩上下文，省 token 不丢消息" },
+  { cmd: "/归档", desc: "归档为 markdown 并开启新 session" },
+  { cmd: "/重置", desc: "清空当前 session" },
+  { cmd: "/切换模型", desc: "查看模型配置模板库" },
+  { cmd: "/切换技能", desc: "查看员工挂载的技能" },
+  { cmd: "/统计用量", desc: "查看本会话 token 用量" },
+];
+
+const NUDGE_INTERVALS = [30, 180, 300, 600, 1800];
+
+function intervalLabel(s: number): string {
+  return s < 60 ? `${s} 秒` : `${s / 60} 分钟`;
+}
+
+function Chips({ chips }: { chips?: MessageChip[] }) {
+  if (!chips || !chips.length) return null;
+  return (
+    <>
+      {chips.map((c, i) => {
+        if (c.type === "route") {
+          return (
+            <div key={i} className="route-chip">
+              <b>路由</b> · {c.text}
+            </div>
+          );
+        }
+        if (c.type === "blocked") {
+          return (
+            <div key={i} className="relay-chip blocked">
+              <b>⛔ 防环保护</b> · {c.text}
+            </div>
+          );
+        }
+        if (c.type === "nudge") {
+          return (
+            <div key={i} className="relay-chip">
+              <b>督促</b> · {c.text}
+            </div>
+          );
+        }
+        if (c.type === "relay") {
+          return (
+            <div key={i} className="relay-chip">
+              <b>Agent 互 @</b> · {c.text}
+            </div>
+          );
+        }
+        return null;
+      })}
+    </>
+  );
+}
+
+function ToolBlocks({ blocks }: { blocks?: ToolBlock[] }) {
+  if (!blocks || !blocks.length) return null;
+  return (
+    <>
+      {blocks.map((b, i) => (
+        <div key={i} className="tool-card">
+          <span className="t-ico">
+            <Icon name={(b.name || "").includes("claude") ? "cpu" : "file"} />
+          </span>
+          <span className="t-name">{b.name || "tool"}</span>
+          <span className="t-target">{b.target || ""}</span>
+          <span className="t-status">{b.status || ""}</span>
+        </div>
+      ))}
+    </>
+  );
+}
+
+interface RowProps {
+  msg: ChatMessage;
+  employees: Employee[];
+  ownerId?: string;
+  routeInfo?: RouteInfo;
+  onOpenProfile: (empId: string) => void;
+}
+
+function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowProps) {
+  if (msg.sender_type === "system") {
+    const blocked = !!msg.meta?.chips?.some((c) => c.type === "blocked");
+    return <div className={`sys-chip ${blocked ? "alert" : ""}`}>{msg.content}</div>;
+  }
+
+  if (msg.sender_type === "human") {
+    const chips: MessageChip[] = msg.meta?.chips ?? (routeInfo ? [{ type: "route", text: routeInfo.route }] : []);
+    return (
+      <div className="msg-row human">
+        <div className="msg-avatar" style={{ background: "var(--grad-royal)" }}>
+          你
+        </div>
+        <div className="msg-body">
+          <div className="msg-meta">
+            <span>{fmtTime(msg.created_at)}</span>
+            <span className="m-name">{msg.sender_name || "你"}</span>
+          </div>
+          <div className="bubble">{msg.content}</div>
+          <Chips chips={chips} />
+        </div>
+      </div>
+    );
+  }
+
+  // agent 消息
+  const emp = employees.find((e) => e.id === msg.sender_id);
+  const name = msg.sender_name || emp?.name || msg.sender_id;
+  const role = emp?.role || "";
+  const platform = emp?.platform;
+  const isOwner = !!ownerId && ownerId === msg.sender_id;
+  return (
+    <div className="msg-row agent">
+      <div
+        className="msg-avatar"
+        style={{ background: avatarGrad(emp) }}
+        data-action="open-profile"
+        title={`查看 ${name} 的身份名片`}
+        onClick={() => emp && onOpenProfile(emp.id)}
+      >
+        {avatarEmoji(emp)}
+      </div>
+      <div className="msg-body">
+        <div className="msg-meta">
+          <span className="m-name">{name}</span>
+          {role ? <span className="m-role">{role}</span> : null}
+          {platform ? <PlatformBadge platform={platform} /> : null}
+          {isOwner ? <span className="owner-badge">★ 群主 · 主 R</span> : null}
+          {msg.meta?.real ? <span className="real-badge">真实 CLI</span> : null}
+          <span>{fmtTime(msg.created_at)}</span>
+        </div>
+        <div className="bubble">
+          {msg.content}
+          <ToolBlocks blocks={msg.meta?.tool_blocks} />
+        </div>
+        <Chips chips={msg.meta?.chips} />
+      </div>
+    </div>
+  );
+}
+
+export function ChatView({ onOpenProfile, onOpenModels }: Props) {
+  const store = useV3Store();
+  const { activeChannelId, channels, employees, settingsByChannel, messagesByChannel, thinking, routeByMessage } = store;
+  const channel = channels.find((c) => c.id === activeChannelId) || null;
+  const settings = activeChannelId ? settingsByChannel[activeChannelId] : undefined;
+  const messages = activeChannelId ? messagesByChannel[activeChannelId] ?? [] : [];
+  const thinkingNow = activeChannelId ? thinking[activeChannelId] : undefined;
+
+  const [draft, setDraft] = useState("");
+  const [pop, setPop] = useState<null | { kind: "mention" | "slash"; query: string }>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const owner = useMemo(
+    () => employees.find((e) => e.id === settings?.owner_id),
+    [employees, settings?.owner_id],
+  );
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages.length, thinkingNow?.agentId, activeChannelId]);
+
+  // 切换频道时清空输入与浮层
+  useEffect(() => {
+    setDraft("");
+    setPop(null);
+  }, [activeChannelId]);
+
+  const mentionItems = useMemo(() => {
+    if (!pop || pop.kind !== "mention") return [];
+    const q = pop.query;
+    return employees.filter(
+      (e) =>
+        !q ||
+        e.name.toLowerCase().includes(q) ||
+        (e.en_name || "").toLowerCase().includes(q) ||
+        (e.handle || "").toLowerCase().includes(q),
+    );
+  }, [pop, employees]);
+
+  const slashItems = useMemo(() => {
+    if (!pop || pop.kind !== "slash") return [];
+    return SLASH_COMMANDS.filter((c) => c.cmd.slice(1).toLowerCase().includes(pop.query));
+  }, [pop]);
+
+  if (!channel) {
+    return (
+      <section className="main panel" id="main-panel">
+        <div className="empty-state" style={{ marginTop: 90 }}>
+          {store.booting ? "正在加载…" : "还没有可用的项目组。点击左侧「新建项目组」创建一个。"}
+        </div>
+      </section>
+    );
+  }
+
+  const updatePopover = (val: string, caret: number) => {
+    const before = val.slice(0, caret);
+    const slashM = before.match(/^\/(\S*)$/);
+    const mentionM = before.match(/(?:^|\s)@([^\s@]{0,14})$/);
+    if (slashM) setPop({ kind: "slash", query: slashM[1].toLowerCase() });
+    else if (mentionM) setPop({ kind: "mention", query: mentionM[1].toLowerCase() });
+    else setPop(null);
+  };
+
+  const pickMention = (emp: Employee) => {
+    const input = inputRef.current;
+    const caret = input?.selectionStart ?? draft.length;
+    const before = draft.slice(0, caret);
+    const at = before.lastIndexOf("@");
+    const next = (at >= 0 ? before.slice(0, at) : before) + "@" + emp.name + " " + draft.slice(caret);
+    setDraft(next);
+    setPop(null);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(next.length, next.length);
+      }
+    });
+  };
+
+  const handleSlash = async (text: string) => {
+    if (!activeChannelId) return;
+    const st = useV3Store.getState();
+    const cmd = text.trim();
+    if (cmd.startsWith("/帮助")) {
+      st.pushSystemMessage(activeChannelId, "可用命令：/压缩上下文 · /归档 · /重置 · /切换模型 · /切换技能 · /统计用量 · /帮助");
+    } else if (cmd.startsWith("/压缩")) {
+      await st.contextOp(activeChannelId, "compress");
+    } else if (cmd.startsWith("/归档")) {
+      await st.contextOp(activeChannelId, "archive");
+    } else if (cmd.startsWith("/重置")) {
+      if (window.confirm("确认重置当前 Session？消息将被清空（外部平台上的员工不受影响）")) {
+        await st.contextOp(activeChannelId, "reset");
+      }
+    } else if (cmd.startsWith("/切换模型")) {
+      onOpenModels();
+    } else if (cmd.startsWith("/切换技能")) {
+      st.pushSystemMessage(activeChannelId, "技能由员工所属平台提供；可在员工名片中查看角色配置文档。");
+    } else if (cmd.startsWith("/统计用量")) {
+      const cur = st.settingsByChannel[activeChannelId];
+      st.pushSystemMessage(
+        activeChannelId,
+        `上下文用量约 ${fmtTokens(cur?.context_tokens ?? 0)} / ${fmtTokens(cur?.context_limit ?? 200000)} tokens；督促巡检已执行 ${cur?.nudge_checks ?? 0} 次。`,
+      );
+    } else {
+      st.pushSystemMessage(activeChannelId, "未知命令，输入 / 查看可用命令。");
+    }
+  };
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft("");
+    setPop(null);
+    if (text.startsWith("/")) {
+      await handleSlash(text);
+      return;
+    }
+    useV3Store.getState().sendChat(text);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void send();
+    }
+    if (e.key === "Escape") setPop(null);
+  };
+
+  const insertTool = (ch: string) => {
+    const input = inputRef.current;
+    const caret = input?.selectionStart ?? draft.length;
+    const next = draft.slice(0, caret) + ch + draft.slice(caret);
+    setDraft(next);
+    updatePopover(next, caret + ch.length);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const onToggleNudge = () => {
+    void store.setNudge(channel.id, { enabled: !settings?.nudge_enabled });
+  };
+
+  const onNudgeNow = () => {
+    void store.nudgeNow(channel.id);
+  };
+
+  const onInterval = (value: number) => {
+    void store.setNudge(channel.id, { interval: value });
+  };
+
+  const onCtx = (op: "compress" | "archive" | "reset") => {
+    if (op === "reset") {
+      if (!window.confirm("确认重置当前 Session？消息将被清空（外部平台上的员工不受影响）")) return;
+    }
+    void store.contextOp(channel.id, op);
+  };
+
+  const ann = settings?.announcement;
+  const annDocs = ann?.docs?.length ?? 0;
+
+  return (
+    <section className="main panel" id="main-panel">
+      <div id="chat-top">
+        <header className="chat-header">
+          <div className="ch-left">
+            <div className="g-avatar" style={{ background: "var(--grad-brand)" }}>
+              {channel.type === "direct" ? "💬" : "🎨"}
+            </div>
+            <div className="g-title-wrap">
+              <div className="g-name-row">
+                <span className="g-name">{channel.name}</span>
+                {owner ? <span className="owner-chip">★ 群主 · {owner.name}</span> : null}
+              </div>
+              <div className="g-meta">
+                <span>{channel.type === "direct" ? "私聊" : "项目组"}</span>
+                <span className="sep">·</span>
+                <span>
+                  {settings?.nudge_enabled
+                    ? `督促巡检已开启（每 ${intervalLabel(settings.nudge_interval)}）`
+                    : "督促巡检未开启"}
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="ch-right" id="ch-right">
+            <div className="nudge-wrap" title="IM 侧定时器只唤醒群主检查进度">
+              <span className="label">
+                <Icon name="bell" />
+                督促
+              </span>
+              <button
+                className={`switch ${settings?.nudge_enabled ? "on" : ""}`}
+                onClick={onToggleNudge}
+                aria-label="切换督促巡检"
+              />
+              <select
+                className="nudge-interval"
+                value={settings?.nudge_interval ?? 30}
+                onChange={(e) => onInterval(Number(e.target.value))}
+                title="巡检间隔"
+              >
+                {NUDGE_INTERVALS.map((s) => (
+                  <option key={s} value={s}>
+                    {intervalLabel(s)}
+                  </option>
+                ))}
+              </select>
+              <button className="ctx-btn" onClick={onNudgeNow} title="立即让群主巡检一次">
+                <Icon name="zap" />
+                立即督促
+              </button>
+            </div>
+            <div className="ctx-bar">
+              <button className="ctx-btn" onClick={() => onCtx("compress")}>
+                <Icon name="compress" />
+                压缩
+              </button>
+              <button className="ctx-btn" onClick={() => onCtx("archive")}>
+                <Icon name="archive" />
+                归档
+              </button>
+              <button className="ctx-btn danger" onClick={() => onCtx("reset")}>
+                <Icon name="reset" />
+                重置
+              </button>
+            </div>
+            <button className="icon-btn" onClick={store.toggleRight} title="收起 / 展开右侧面板">
+              <Icon name="panel" />
+            </button>
+          </div>
+        </header>
+
+        {ann && (ann.title || ann.path) ? (
+          <div className="announcement-bar" onClick={() => store.setRightTab("announce")}>
+            <span className="pin">
+              <Icon name="pin" />
+            </span>
+            <span className="ann-label">群公告</span>
+            <span className="ann-text">
+              {ann.title || "项目公告"}
+              {ann.path ? (
+                <>
+                  {" — "}
+                  <code>{ann.path}</code>
+                </>
+              ) : null}
+            </span>
+            <span className="ann-more">{annDocs} 份文档</span>
+            <span className="chev">
+              <Icon name="chevron" />
+            </span>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="messages" id="messages" ref={listRef}>
+        {messages.length === 0 ? (
+          <div className="empty-state">还没有消息。发一条 @某个员工 试试。</div>
+        ) : (
+          messages.map((m) => (
+            <MessageRow
+              key={m.id}
+              msg={m}
+              employees={employees}
+              ownerId={settings?.owner_id}
+              routeInfo={routeByMessage[m.id]}
+              onOpenProfile={onOpenProfile}
+            />
+          ))
+        )}
+        {thinkingNow ? (
+          <div className="msg-row agent">
+            <div className="msg-avatar" style={{ background: avatarGrad(employees.find((e) => e.id === thinkingNow.agentId)) }}>
+              {avatarEmoji(employees.find((e) => e.id === thinkingNow.agentId))}
+            </div>
+            <div className="msg-body">
+              <div className="msg-meta">
+                <span className="m-name">{thinkingNow.agentName}</span>
+              </div>
+              <div className="typing-bubble">
+                <span className="typing-dots">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                正在思考…
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="composer-wrap" id="composer-wrap">
+        <div className="composer">
+          <textarea
+            id="composer-input"
+            ref={inputRef}
+            className="composer-input"
+            rows={1}
+            placeholder="输入消息，@ 提及员工（@谁谁响应），/ 使用命令…"
+            value={draft}
+            onChange={(e) => {
+              const val = e.target.value;
+              setDraft(val);
+              updatePopover(val, e.target.selectionStart ?? val.length);
+            }}
+            onKeyDown={onKeyDown}
+          />
+          <div className="composer-tools">
+            <button className="tool-btn" onClick={() => insertTool("@")} title="@ 提及员工">
+              <Icon name="at" />
+            </button>
+            <button className="tool-btn" onClick={() => insertTool("/")} title="/ 命令">
+              <Icon name="slash" />
+            </button>
+          </div>
+          <button className="send-btn" onClick={() => void send()} title="发送（Enter）">
+            <Icon name="send" />
+          </button>
+        </div>
+        <div id="popover-slot">
+          {pop && pop.kind === "mention" && mentionItems.length > 0 ? (
+            <div className="popover">
+              <div className="pop-head">@ 提及员工 · 只唤醒被 @ 的人</div>
+              {mentionItems.map((emp) => (
+                <div key={emp.id} className="pop-item" onClick={() => pickMention(emp)}>
+                  <span className="pa" style={{ background: avatarGrad(emp) }}>
+                    {avatarEmoji(emp)}
+                  </span>
+                  <span className="pn">{emp.name}</span>
+                  <span className="pr">{emp.role}</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {pop && pop.kind === "slash" && slashItems.length > 0 ? (
+            <div className="popover">
+              <div className="pop-head">/ 命令 · 上下文与 session</div>
+              {slashItems.map((c) => (
+                <div
+                  key={c.cmd}
+                  className="pop-item"
+                  onClick={() => {
+                    setPop(null);
+                    setDraft("");
+                    void handleSlash(c.cmd);
+                  }}
+                >
+                  <span className="cmd">{c.cmd}</span>
+                  <span className="cmd-desc">{c.desc}</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </section>
+  );
+}
