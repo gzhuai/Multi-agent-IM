@@ -1,0 +1,252 @@
+"""
+Adapter protocol — v3 Adapter Host (P2-1)
+
+把外部 Agent 平台（OpenClaw / Hermes / local_dev / claude_code ...）包成统一协议：
+
+    provision(spec)            → placement        安置：在外部平台创建/配置员工
+    deprovision(placement)     → dict             下线
+    send(placement, envelope)  → dict             把消息信封送进外部员工；回复与状态事件经 AdapterContext 回传
+    context_op(placement, op)  → dict             上下文操作（compress / archive / reset）
+    ops(placement, op)         → dict             运维操作（restart / ...）
+
+事件（→ Redis → im-core → WebSocket）与回复（→ im-core /api/messages/ingest）
+都通过 AdapterContext 注入的回调发出，便于单测替换。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable
+
+logger = logging.getLogger(__name__)
+
+# ── 能力声明 ────────────────────────────────────────────────────────────────
+CAP_CHAT = "chat"
+CAP_PROVISION = "provision"
+CAP_EVENTS = "events"
+CAP_SESSIONS = "sessions"
+CAP_OPS = "ops"
+
+
+# ── 错误 ────────────────────────────────────────────────────────────────────
+
+class AdapterError(Exception):
+    """通用适配器错误（→ HTTP 400）。"""
+
+
+class AdapterUnavailableError(AdapterError):
+    """外部平台不可用：未安装 / 未配置 / 无法连接（→ HTTP 503，上层可提示回退 local_dev）。"""
+
+
+# ── 注册表 ──────────────────────────────────────────────────────────────────
+
+ADAPTER_REGISTRY: dict[str, type["AgentPlatformAdapter"]] = {}
+
+
+def register_adapter(name: str):
+    """装饰器：把一个适配器类注册到 ADAPTER_REGISTRY。"""
+
+    def wrapper(cls: type["AgentPlatformAdapter"]):
+        cls.name = name
+        ADAPTER_REGISTRY[name] = cls
+        return cls
+
+    return wrapper
+
+
+def get_adapter_class(name: str) -> type["AgentPlatformAdapter"]:
+    if name not in ADAPTER_REGISTRY:
+        raise KeyError(f"unknown adapter: {name!r}. Available: {sorted(ADAPTER_REGISTRY)}")
+    return ADAPTER_REGISTRY[name]
+
+
+def list_registered_adapters() -> list[str]:
+    return sorted(ADAPTER_REGISTRY)
+
+
+# ── 运行时上下文 ─────────────────────────────────────────────────────────────
+
+EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
+ReplyCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+@dataclass
+class AdapterContext:
+    """适配器运行时上下文：数据目录 + 事件发布回调 + 回复回传回调。
+
+    由 AdapterHost 注入（Redis / im-core）；测试可直接构造 fake 回调。
+    """
+
+    data_dir: str = "data/adapters"
+    emit_event: EventCallback | None = None
+    send_reply: ReplyCallback | None = None
+
+    async def event(
+        self,
+        agent_id: str,
+        agent_name: str,
+        event: str,
+        payload: dict[str, Any] | None = None,
+        task_id: str = "",
+    ) -> None:
+        """发布一条 agent_event（失败不影响主流程）。"""
+        if self.emit_event is None:
+            return
+        ev = make_event(agent_id, agent_name, event, payload=payload, task_id=task_id)
+        try:
+            await self.emit_event(ev)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("emit_event failed: %s", exc)
+
+    async def reply(self, reply: dict[str, Any]) -> None:
+        """把员工回复回传给 im-core（失败向上抛出，由适配器决定如何处理）。"""
+        if self.send_reply is None:
+            return
+        await self.send_reply(reply)
+
+
+# ── 信封 / 事件 工具函数 ─────────────────────────────────────────────────────
+
+def make_event(
+    agent_id: str,
+    agent_name: str,
+    event: str,
+    payload: dict[str, Any] | None = None,
+    task_id: str = "",
+) -> dict[str, Any]:
+    """构造与 agent-runtime EventBus 一致的 agent_event 结构（Go 事件桥直接消费）。"""
+    return {
+        "type": "agent_event",
+        "agent_id": agent_id,
+        "agent_name": agent_name,
+        "event": event,
+        "task_id": task_id,
+        "payload": payload or {},
+        "ts": int(time.time() * 1000),
+    }
+
+
+def envelope_target(envelope: dict[str, Any]) -> tuple[str, str]:
+    """返回信封的目标员工 (id, name)。"""
+    to = envelope.get("to_employee") or {}
+    emp_id = str(to.get("id") or envelope.get("to_employee_id") or "")
+    emp_name = str(to.get("name") or envelope.get("to_employee_name") or emp_id)
+    return emp_id, emp_name
+
+
+def envelope_channel(envelope: dict[str, Any]) -> str:
+    return str(envelope.get("channel_id") or "")
+
+
+def envelope_text(envelope: dict[str, Any]) -> str:
+    """取信封正文文本（content 可以是 {type,text} 或字符串）。"""
+    content = envelope.get("content")
+    if isinstance(content, dict):
+        return str(content.get("text") or "")
+    if isinstance(content, str):
+        return content
+    return str(envelope.get("text") or "")
+
+
+def envelope_history(envelope: dict[str, Any]) -> list[dict[str, str]]:
+    """把 envelope.context.recent_messages 规范化为 [{role, content}]。"""
+    recent = (envelope.get("context") or {}).get("recent_messages") or []
+    out: list[dict[str, str]] = []
+    for m in recent:
+        if not isinstance(m, dict):
+            continue
+        text = str(m.get("text") or m.get("content") or "").strip()
+        if not text:
+            continue
+        sender = str(m.get("from") or m.get("sender_name") or m.get("sender") or "")
+        role = "user"
+        prefix = f"[{sender}] " if sender else ""
+        out.append({"role": role, "content": f"{prefix}{text}"})
+    return out
+
+
+def envelope_chain_meta(envelope: dict[str, Any]) -> dict[str, Any]:
+    """取出信封上的接力链信息，写入回复 meta 供 im-core 继续接力/防环。"""
+    chain = envelope.get("chain") or {}
+    meta: dict[str, Any] = {}
+    if chain.get("id"):
+        meta["chain_id"] = str(chain["id"])
+        meta["depth"] = int(chain.get("depth") or 0)
+        if chain.get("from_employee_id"):
+            meta["from_employee_id"] = str(chain["from_employee_id"])
+    return meta
+
+
+def build_reply(
+    envelope: dict[str, Any],
+    sender_id: str,
+    sender_name: str,
+    text: str,
+    *,
+    meta: dict[str, Any] | None = None,
+    tool_blocks: list[dict[str, Any]] | None = None,
+    real: bool = False,
+) -> dict[str, Any]:
+    """构造 POST {im-core}/api/messages/ingest 的回复载荷。"""
+    merged_meta: dict[str, Any] = dict(envelope_chain_meta(envelope))
+    if meta:
+        merged_meta.update(meta)
+    if tool_blocks:
+        merged_meta["tool_blocks"] = tool_blocks
+    if real:
+        merged_meta["real"] = True
+    return {
+        "channel_id": envelope_channel(envelope),
+        "sender_id": sender_id,
+        "sender_type": "agent",
+        "sender_name": sender_name,
+        "content": text,
+        "meta": merged_meta or None,
+    }
+
+
+# ── 适配器基类 ───────────────────────────────────────────────────────────────
+
+class AgentPlatformAdapter:
+    """外部 Agent 平台适配器基类。子类实现需要的动作即可。"""
+
+    name: str = ""
+    capabilities: set[str] = set()
+
+    def __init__(self, context: AdapterContext | None = None):
+        self.ctx = context or AdapterContext()
+
+    # ── 生命周期 ────────────────────────────────────────────────
+    async def health_check(self) -> bool:
+        """适配器/平台当前是否可用。"""
+        return True
+
+    # ── 安置 ────────────────────────────────────────────────────
+    async def provision(self, spec: dict[str, Any]) -> dict[str, Any]:
+        """创建一个员工安置，返回 placement：
+        {agent_id, platform, endpoint, workspace, channels, status, config}
+        """
+        raise NotImplementedError
+
+    async def deprovision(self, placement: dict[str, Any]) -> dict[str, Any]:
+        """下线一个安置（默认幂等成功；外部数据不删除）。"""
+        return {"ok": True}
+
+    # ── 消息 ────────────────────────────────────────────────────
+    async def send(self, placement: dict[str, Any], envelope: dict[str, Any]) -> dict[str, Any]:
+        """把一条消息信封送进外部员工；回复与状态事件经 self.ctx 回传。
+
+        返回简要结果（如 {"dispatched": True}），不代表回复已经生成。
+        """
+        raise NotImplementedError
+
+    # ── 上下文 / 运维 ────────────────────────────────────────────
+    async def context_op(self, placement: dict[str, Any], op: str) -> dict[str, Any]:
+        """上下文操作：compress / archive / reset（外部平台不持有上下文时默认 no-op）。"""
+        return {"ok": True, "op": op}
+
+    async def ops(self, placement: dict[str, Any], op: str) -> dict[str, Any]:
+        """运维操作：restart / ...（默认 no-op）。"""
+        return {"ok": True, "op": op}

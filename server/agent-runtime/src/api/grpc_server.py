@@ -26,6 +26,7 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
     agent_service: AgentService = None
     reasoning_engine: ReasoningEngine = None
     connector_router: ConnectorRouter = None  # v2: 双轨路由器
+    adapter_host = None  # v3: AdapterHost (adapters/host.py)
     _loop: asyncio.AbstractEventLoop = None
 
     @classmethod
@@ -43,6 +44,10 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         params = parse_qs(urlparse(self.path).query or "")
+
+        if path == "/adapters":
+            self._handle_adapters_list()
+            return
 
         if path == "/health":
             self._json(200, {"status": "ok", "service": "agent-runtime"})
@@ -97,6 +102,10 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         body = self._read_body()
+
+        if path.startswith("/adapters/"):
+            self._handle_adapter_post(body)
+            return
 
         if path == "/api/agents":
             result = self._run(self.agent_service.create_agent(body))
@@ -295,6 +304,23 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
         else:
             self._json(404, {"error": "not found"})
 
+    # ── v3 Adapter Host 路由（P2） ────────────────────────────────
+
+    def _handle_adapters_list(self):
+        host = AgentAPIHandler.adapter_host
+        if host is None:
+            self._json(503, {"error": "adapter host not initialized"})
+            return
+        self._json(200, {"adapters": self._run(host.list_adapters())})
+
+    def _handle_adapter_post(self, body: dict):
+        host = AgentAPIHandler.adapter_host
+        if host is None:
+            self._json(503, {"error": "adapter host not initialized"})
+            return
+        status, data = self._run(host.handle_post(urlparse(self.path).path, body))
+        self._json(status, data)
+
     def _read_body(self) -> dict:
         length = int(self.headers.get("Content-Length", 0))
         if length == 0:
@@ -357,6 +383,15 @@ class AgentRuntimeServer:
         AgentAPIHandler.agent_service = agent_service
         AgentAPIHandler.reasoning_engine = reasoning_engine
         AgentAPIHandler.connector_router = connector_router
+
+        # v3: Adapter Host（P2）— /adapters/* 路由 + Redis 事件发布 + im-core 回复回传
+        try:
+            from adapters.host import AdapterHost
+
+            AgentAPIHandler.adapter_host = AdapterHost.from_env()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("AdapterHost init failed (v3 adapter routes disabled): %s", exc)
+            AgentAPIHandler.adapter_host = None
 
     async def start(self):
         self._server = HTTPServer((self.host, self.port), AgentAPIHandler)
