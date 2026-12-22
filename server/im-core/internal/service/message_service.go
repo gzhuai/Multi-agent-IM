@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -35,16 +36,30 @@ func (s *MessageService) PersistMessage(ctx context.Context, msg *domain.Message
 	}
 
 	const query = `
-		INSERT INTO messages (id, channel_id, sender_id, sender_type, content, reply_to, created_at)
-		VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
+		INSERT INTO messages (id, channel_id, sender_id, sender_type, content, reply_to, meta, created_at)
+		VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7::jsonb, $8)
 	`
 	contentJSON := fmt.Sprintf(`{"type":"text","body":%q}`, msg.Content)
+	metaJSON := "{}"
+	if msg.Meta != nil {
+		if b, err := json.Marshal(msg.Meta); err == nil {
+			metaJSON = string(b)
+		}
+	}
 
 	_, err := s.db.Pool().Exec(ctx, query,
 		msg.ID, msg.ChannelID, msg.SenderID, msg.SenderType,
-		contentJSON, msg.ReplyTo, msg.CreatedAt,
+		contentJSON, msg.ReplyTo, metaJSON, msg.CreatedAt,
 	)
 	return err
+}
+
+func isEmptyMeta(m *domain.MessageMeta) bool {
+	if m == nil {
+		return true
+	}
+	return len(m.Chips) == 0 && m.ChainID == "" && m.Depth == 0 &&
+		m.FromEmployeeID == "" && len(m.ToolBlocks) == 0 && !m.Real
 }
 
 func (s *MessageService) GetChannelHistory(ctx context.Context, channelID string, limit int) ([]domain.Message, error) {
@@ -54,7 +69,7 @@ func (s *MessageService) GetChannelHistory(ctx context.Context, channelID string
 
 	const query = `
 		SELECT id, channel_id, sender_id, sender_type,
-		       content->>'body' as body, reply_to, created_at
+		       content->>'body' as body, reply_to, COALESCE(meta, '{}'::jsonb), created_at
 		FROM messages
 		WHERE channel_id = $1
 		ORDER BY created_at DESC
@@ -69,9 +84,16 @@ func (s *MessageService) GetChannelHistory(ctx context.Context, channelID string
 	var messages []domain.Message
 	for rows.Next() {
 		var msg domain.Message
+		var metaRaw []byte
 		if err := rows.Scan(&msg.ID, &msg.ChannelID, &msg.SenderID,
-			&msg.SenderType, &msg.Content, &msg.ReplyTo, &msg.CreatedAt); err != nil {
+			&msg.SenderType, &msg.Content, &msg.ReplyTo, &metaRaw, &msg.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
+		}
+		if len(metaRaw) > 0 && string(metaRaw) != "{}" {
+			var mm domain.MessageMeta
+			if json.Unmarshal(metaRaw, &mm) == nil && !isEmptyMeta(&mm) {
+				msg.Meta = &mm
+			}
 		}
 		messages = append(messages, msg)
 	}

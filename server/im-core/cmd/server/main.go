@@ -8,9 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/multi-agent-im/im-core/internal/config"
 	"github.com/multi-agent-im/im-core/internal/domain"
 	"github.com/multi-agent-im/im-core/internal/handler"
@@ -48,88 +46,52 @@ func main() {
 	msgService := service.NewMessageService(pgStore, redisStore)
 	agentClient := service.NewAgentClient("http://localhost:50051")
 	auditSvc := service.NewAuditService(pgStore)
+	// Adapter Host 地址（agent-runtime）：安置 provision + 消息下发
+	adapterHostURL := os.Getenv("ADAPTER_HOST_URL")
+	if adapterHostURL == "" {
+		adapterHostURL = "http://localhost:50051"
+	}
+	adapterSender := service.NewHTTPAdapterSender(adapterHostURL)
+
+	// v3: 员工 / 安置 / 会话设置（P1）
+	employeeSvc := service.NewEmployeeService(pgStore, msgService, adapterSender)
+	conversationV3Svc := service.NewConversationV3Service(pgStore)
+	configSvc := service.NewConfigService(pgStore)
 
 	// WebSocket Hub (with message persistence)
 	hub := handler.NewHub(func(msg *domain.Message) error {
 		return msgService.PersistMessage(context.Background(), msg)
 	})
 
-	// Channel message handler: for group channels, dispatch to ALL agent members.
-	// Each agent gets its own background goroutine to call the Agent Runtime.
+	// v3: Adapter Host 调度接线（人类消息 → 路由内核 → Adapter Host；员工回复经 /api/messages/ingest 回来接力）
+	v3Dispatcher := service.NewV3Dispatcher(pgStore, adapterSender, hub, hub)
+
+	// v3: 督促定时器（真实下发：群主经 Adapter Host 收到督促信封）
+	nudgeScheduler := service.NewNudgeScheduler(pgStore, service.NudgeDispatcherFunc(v3Dispatcher.DispatchNudge))
+
+	// Channel message handler: v3 路由（@谁触发谁 / 未 @ 群主兜底 / 私聊直连）。
+	// 旧的「一条消息触发全频道所有 Agent」逻辑已被 v3 路由取代。
 	hub.SetChannelMessageHandler(func(msg *domain.Message) {
-		// Get agent members of this channel
-		agentIDs, err := msgService.GetChannelAgents(context.Background(), msg.ChannelID)
-		if err != nil {
-			log.Printf("Channel agents query error: %v", err)
-			return
-		}
-		if len(agentIDs) == 0 {
-			return // No agents in this channel, nothing to do
-		}
-
-		log.Printf("Dispatching to %d agent(s) in channel %s", len(agentIDs), msg.ChannelID)
-
-		// Fetch history for context
-		history, _ := msgService.GetChannelHistory(context.Background(), msg.ChannelID, 20)
-		messages := make([]map[string]interface{}, len(history)+1)
-		messages[0] = map[string]interface{}{
-			"role": "user", "content": msg.Content,
-			"sender_name": msg.SenderName, "sender_type": msg.SenderType,
-		}
-		for i, h := range history {
-			messages[i+1] = map[string]interface{}{
-				"role": "user", "content": h.Content,
-				"sender_name": h.SenderName, "sender_type": h.SenderType,
-			}
-		}
-
-		// Fetch channel member info for participants context
-		members, _ := msgService.GetChannelMembers(context.Background(), msg.ChannelID)
-		participants := make([]map[string]interface{}, len(members))
-		for i, m := range members {
-			participants[i] = map[string]interface{}{
-				"id": m.MemberID, "type": m.MemberType,
-			}
-		}
-
-		// Dispatch to each agent in parallel goroutines
-		for _, agentID := range agentIDs {
-			if agentID == msg.SenderID {
-				continue // Don't let an agent reply to its own message
-			}
-			go func(aid string) {
-				auditSvc.LogActionSimple(context.Background(), aid, "agent_dispatched", msg.ChannelID)
-
-				resp, err := agentClient.Think(context.Background(), service.ThinkRequest{
-					AgentID:      aid,
-					ChannelID:    msg.ChannelID,
-					Messages:     messages,
-					Participants: participants,
-				})
-				if err != nil {
-					log.Printf("Agent %s think error: %v", aid, err)
-					return
-				}
-				if resp != nil && resp.Text != "" {
-					hub.BroadcastMessage(&domain.Message{
-						ID:         uuid.New().String(),
-						ChannelID:  msg.ChannelID,
-						SenderID:   aid,
-						SenderType: "agent",
-						SenderName: aid,
-						Content:    resp.Text,
-						CreatedAt:  time.Now(),
-					})
-				}
-			}(agentID)
+		plan := v3Dispatcher.DispatchHumanMessage(context.Background(), msg)
+		if plan.RouteText != "" {
+			log.Printf("v3 route (%s): %s", msg.ChannelID, plan.RouteText)
 		}
 	})
 
 	go hub.Run()
 
-	// Start autonomous messaging: periodically wakes idle agents in group channels
-	autonomyMgr := service.NewAutonomyManager(agentClient, msgService)
-	autonomyMgr.Start(3 * time.Minute) // wake every 3 minutes
+	// v3: 督促定时器（只在数据库可用时启动，避免每秒刷错误日志）
+	if pgStore != nil {
+		nudgeScheduler.Start(ctx)
+	}
+	// v3: Agent 事件桥（Redis events:agent → WebSocket agent_event）
+	if redisStore != nil {
+		eventBridge := service.NewEventBridge(redisStore, hub)
+		go eventBridge.Run(ctx)
+	}
+
+	// v2 的自主唤醒管理器（每 3 分钟唤醒空闲 Agent）已被 v3 督促定时器取代，不再启动；
+	// 旧 /api/agents 接口也保留但不再被周期性调用。
 
 	wsHandler := handler.NewWSHandler(hub, msgService)
 	msgHandler := handler.NewMessageHandler(wsHandler)
@@ -140,6 +102,9 @@ func main() {
 	emergencyHandler := handler.NewEmergencyHandler(agentClient, msgService, auditSvc)
 	webhookHandler := handler.NewWebhookHandler(msgService, hub)
 	exportHandler := handler.NewExportHandler(msgService)
+	employeeHandler := handler.NewEmployeeHandler(employeeSvc)
+	conversationV3Handler := handler.NewConversationV3Handler(conversationV3Svc, nudgeScheduler)
+	configHandler := handler.NewConfigHandler(configSvc)
 
 	// Routes
 	mux := http.NewServeMux()
@@ -164,6 +129,15 @@ func main() {
 	mux.HandleFunc("/api/emergency/", emergencyHandler.ServeHTTP)
 	mux.HandleFunc("/api/webhooks/", webhookHandler.ServeHTTP)
 	mux.HandleFunc("/api/export/", exportHandler.ServeHTTP)
+	mux.HandleFunc("/api/messages/ingest", handler.NewIngestHandler(hub, v3Dispatcher).ServeHTTP)
+	// v3 routes: employees / placements, conversation settings, context ops, archives
+	mux.HandleFunc("/api/employees", employeeHandler.ServeHTTP)
+	mux.HandleFunc("/api/employees/", employeeHandler.ServeHTTP)
+	mux.HandleFunc("/api/conversations/", conversationV3Handler.ServeHTTP)
+	mux.HandleFunc("/api/archives/", conversationV3Handler.ServeArchiveHTTP)
+	mux.HandleFunc("/api/templates", configHandler.ServeTemplates)
+	mux.HandleFunc("/api/core-config", configHandler.ServeCoreConfig)
+	mux.HandleFunc("/api/core-config/", configHandler.ServeCoreConfig)
 
 	server := &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),

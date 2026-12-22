@@ -16,15 +16,16 @@ const (
 
 // Message represents an IM message.
 type Message struct {
-	ID         string     `json:"id"`
-	ChannelID  string     `json:"channel_id"`
-	SenderID   string     `json:"sender_id"`
-	SenderType string     `json:"sender_type"`
-	SenderName string     `json:"sender_name"`
-	Content    string     `json:"content"`
-	ReplyTo    *string    `json:"reply_to,omitempty"`
-	Mentions   []string   `json:"mentions,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID         string       `json:"id"`
+	ChannelID  string       `json:"channel_id"`
+	SenderID   string       `json:"sender_id"`
+	SenderType string       `json:"sender_type"`
+	SenderName string       `json:"sender_name"`
+	Content    string       `json:"content"`
+	ReplyTo    *string      `json:"reply_to,omitempty"`
+	Mentions   []string     `json:"mentions,omitempty"`
+	Meta       *MessageMeta `json:"meta,omitempty"` // v3: route/relay chips, tool blocks, real-CLI meta
+	CreatedAt  time.Time    `json:"created_at"`
 }
 
 // Channel represents a communication channel.

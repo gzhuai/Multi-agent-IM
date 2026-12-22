@@ -28,14 +28,14 @@ type Hub struct {
 }
 
 type Client struct {
-	ID           string
-	UserID       string
-	Username     string
-	Role         string // "admin", "member", "observer"
-	Conn         *websocket.Conn
-	Send         chan []byte
-	Hub          *Hub
-	LastPing     time.Time
+	ID       string
+	UserID   string
+	Username string
+	Role     string // "admin", "member", "observer"
+	Conn     *websocket.Conn
+	Send     chan []byte
+	Hub      *Hub
+	LastPing time.Time
 }
 
 func NewHub(onMessage func(msg *domain.Message) error) *Hub {
@@ -149,6 +149,26 @@ func (h *Hub) BroadcastMessage(msg *domain.Message) {
 	// (agents don't trigger other agents — prevents infinite loop)
 	if h.onChannelMessage != nil && msg.SenderType != "agent" {
 		go h.onChannelMessage(msg)
+	}
+}
+
+// BroadcastEvent sends a pre-serialized event payload (e.g. agent_event) to all
+// clients subscribed to channelID. Used by the v3 events bridge.
+func (h *Hub) BroadcastEvent(channelID string, payload []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	members, ok := h.channels[channelID]
+	if !ok {
+		return
+	}
+	for cid := range members {
+		if client, ok := h.connections[cid]; ok {
+			select {
+			case client.Send <- payload:
+			default:
+				// Client's send buffer is full, skip
+			}
+		}
 	}
 }
 

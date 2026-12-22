@@ -1,0 +1,126 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"strings"
+
+	"github.com/multi-agent-im/im-core/internal/repository"
+)
+
+// ───────────────────────────────────────────────────────────────────────────
+// v3 事件桥（P1-5）：Adapter Host / agent-runtime 的 EventBus（Redis Pub/Sub）
+// → im-core WebSocket 的 agent_event 推送。
+//
+// Python 侧 EventBus 发布规则：
+//   channel: channel:<channel_id>:events
+//   payload: {"type":"agent_event","agent_id":...,"agent_name":...,"event":...,
+//             "task_id":...,"payload":{"channel_id":...},"ts":...}
+// 事件桥兼容两种取 channel_id 的方式：
+//   1) payload.payload.channel_id
+//   2) 订阅模式本身是 channel:<id>:events
+// ───────────────────────────────────────────────────────────────────────────
+
+// EventSink 是事件的最终去处（由 *handler.Hub 实现：按频道广播给 WS 客户端）。
+type EventSink interface {
+	BroadcastEvent(channelID string, payload []byte)
+}
+
+// EventBridge 订阅 Redis 事件并转发到 WebSocket。
+type EventBridge struct {
+	redis *repository.RedisStore
+	sink  EventSink
+}
+
+// NewEventBridge 构造事件桥。
+func NewEventBridge(redis *repository.RedisStore, sink EventSink) *EventBridge {
+	return &EventBridge{redis: redis, sink: sink}
+}
+
+// Patterns 返回订阅的 Redis 模式。
+func (b *EventBridge) Patterns() []string {
+	return []string{"agent:*:events", "channel:*:events"}
+}
+
+// channelFromPattern 从 pattern channel（channel:<id>:events）解析频道 ID。
+func channelFromPattern(patternChannel string) string {
+	const prefix = "channel:"
+	const suffix = ":events"
+	if strings.HasPrefix(patternChannel, prefix) && strings.HasSuffix(patternChannel, suffix) {
+		id := patternChannel[len(prefix) : len(patternChannel)-len(suffix)]
+		if id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// NormalizeAgentEvent 解析一条 Redis 消息，返回要推送的频道 ID 与 WS 负载。
+//   - 只接受 type=agent_event 的消息（缺 type 但带 event 字段时补上）
+//   - channel_id 取 payload.payload.channel_id，缺失时回退到 patternChannel（channel:<id>:events）
+//   - 取不到 channel_id 或不合法 → ok=false（丢弃）
+func NormalizeAgentEvent(raw []byte, patternChannel string) (channelID string, payload []byte, ok bool) {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return "", nil, false
+	}
+	typ, _ := obj["type"].(string)
+	if typ == "" {
+		// 容忍没有 type 但带 event 字段的事件
+		if _, hasEvent := obj["event"]; !hasEvent {
+			return "", nil, false
+		}
+		obj["type"] = "agent_event"
+	} else if typ != "agent_event" {
+		return "", nil, false
+	}
+	channelID = ""
+	if p, isMap := obj["payload"].(map[string]any); isMap {
+		if cid, isStr := p["channel_id"].(string); isStr {
+			channelID = strings.TrimSpace(cid)
+		}
+	}
+	if channelID == "" {
+		channelID = channelFromPattern(patternChannel)
+	}
+	if channelID == "" {
+		return "", nil, false
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return "", nil, false
+	}
+	return channelID, out, true
+}
+
+// Run 启动订阅循环（阻塞；ctx 取消后返回）。Redis / sink 缺失时直接返回。
+func (b *EventBridge) Run(ctx context.Context) {
+	if b == nil || b.redis == nil || b.sink == nil {
+		return
+	}
+	client := b.redis.Client()
+	if client == nil {
+		return
+	}
+	pubsub := client.PSubscribe(ctx, b.Patterns()...)
+	defer pubsub.Close()
+	log.Printf("[events-bridge] subscribed to %v", b.Patterns())
+
+	ch := pubsub.Channel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg, open := <-ch:
+			if !open {
+				return
+			}
+			channelID, payload, ok := NormalizeAgentEvent([]byte(msg.Payload), msg.Channel)
+			if !ok {
+				continue
+			}
+			b.sink.BroadcastEvent(channelID, payload)
+		}
+	}
+}
