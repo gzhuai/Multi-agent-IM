@@ -105,6 +105,7 @@ func main() {
 	employeeHandler := handler.NewEmployeeHandler(employeeSvc)
 	conversationV3Handler := handler.NewConversationV3Handler(conversationV3Svc, nudgeScheduler)
 	configHandler := handler.NewConfigHandler(configSvc)
+	approvalHandler := handler.NewApprovalHandler(adapterSender)
 
 	// Routes
 	mux := http.NewServeMux()
@@ -138,6 +139,7 @@ func main() {
 	mux.HandleFunc("/api/templates", configHandler.ServeTemplates)
 	mux.HandleFunc("/api/core-config", configHandler.ServeCoreConfig)
 	mux.HandleFunc("/api/core-config/", configHandler.ServeCoreConfig)
+	mux.HandleFunc("/api/approvals/", approvalHandler.ServeHTTP)
 
 	server := &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),

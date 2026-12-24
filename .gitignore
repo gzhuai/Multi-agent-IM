@@ -13,6 +13,8 @@
 *.out
 vendor/
 server/im-core/coverage.out
+server/im-core/server
+server/api-gateway/server
 server/im-core/coverage.html
 server/api-gateway/coverage.out
 

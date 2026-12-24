@@ -5,6 +5,7 @@ import type { KeyboardEvent } from "react";
 import { Icon } from "./icons";
 import { PlatformBadge, avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
 import { useV3Store } from "./store";
+import { ApprovalCard } from "./ApprovalCard";
 import type { ChatMessage, Employee, MessageChip, RouteInfo, ToolBlock } from "./types";
 
 interface Props {
@@ -156,11 +157,12 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
 
 export function ChatView({ onOpenProfile, onOpenModels }: Props) {
   const store = useV3Store();
-  const { activeChannelId, channels, employees, settingsByChannel, messagesByChannel, thinking, routeByMessage } = store;
+  const { activeChannelId, channels, employees, settingsByChannel, messagesByChannel, thinking, routeByMessage, approvalsByChannel } = store;
   const channel = channels.find((c) => c.id === activeChannelId) || null;
   const settings = activeChannelId ? settingsByChannel[activeChannelId] : undefined;
   const messages = activeChannelId ? messagesByChannel[activeChannelId] ?? [] : [];
   const thinkingNow = activeChannelId ? thinking[activeChannelId] : undefined;
+  const approvals = activeChannelId ? approvalsByChannel[activeChannelId] ?? [] : [];
 
   const [draft, setDraft] = useState("");
   const [pop, setPop] = useState<null | { kind: "mention" | "slash"; query: string }>(null);
@@ -446,6 +448,9 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
             </div>
           </div>
         ) : null}
+        {approvals.map((a) => (
+          <ApprovalCard key={a.approval_id} approval={a} channelId={channel.id} />
+        ))}
       </div>
 
       <div className="composer-wrap" id="composer-wrap">

@@ -407,7 +407,8 @@ func BuildDispatchEnvelope(o EnvelopeOptions) map[string]any {
 	}
 	if o.Target != nil {
 		env["to_employee"] = map[string]any{
-			"id": o.Target.ID, "name": o.Target.Name, "role": o.Target.Role, "platform": o.Target.Platform,
+			"id": o.Target.ID, "name": o.Target.Name, "role": o.Target.Role,
+			"platform": o.Target.Platform, "soul": o.Target.Soul,
 		}
 		env["mentions"] = []string{o.Target.ID}
 	}

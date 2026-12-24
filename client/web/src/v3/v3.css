@@ -1133,3 +1133,43 @@ h1, h2, h3, h4, p { margin: 0; }
 #root { height: 100%; }
 .platform-badge.local_dev { background: rgba(14, 165, 233, 0.14); color: #0369a1; }
 .rail-btn, .chat-item, .emp-card, .btn, .ctx-btn, .tab, .filter-chip, .avatar-opt, .platform-card, .doc-item, .modal-close, .send-btn, .tool-btn, .icon-btn, .ops-btn, .member-item { cursor: pointer; }
+
+/* ── ApprovalCard（v3.1 审批往返）────────────────────────────────────────── */
+.approval-card {
+  margin: 10px 0 4px 44px;
+  max-width: 620px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid rgba(255, 138, 61, 0.45);
+  background: linear-gradient(135deg, rgba(255, 250, 243, 0.96), rgba(255, 243, 247, 0.9));
+  box-shadow: var(--shadow-card);
+}
+.approval-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.approval-ico {
+  width: 26px; height: 26px; border-radius: 9px; display: grid; place-items: center;
+  background: linear-gradient(135deg, #ffb03a, #ff5f7e); color: #fff; flex: none;
+}
+.approval-ico svg { width: 14px; height: 14px; }
+.approval-title { font-weight: 800; font-size: 13px; flex: 1; min-width: 0; }
+.approval-risk {
+  font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid rgba(255, 138, 61, 0.4); color: #c2471a; background: rgba(255, 138, 61, 0.12);
+}
+.approval-risk.critical { border-color: rgba(255, 95, 126, 0.5); color: #b63557; background: rgba(255, 95, 126, 0.12); }
+.approval-risk.medium { border-color: rgba(255, 194, 75, 0.5); color: #9a6a00; background: rgba(255, 194, 75, 0.15); }
+.approval-action { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12.5px; align-items: baseline; }
+.approval-tool { font-family: var(--font-mono); font-weight: 700; font-size: 11.5px; color: var(--violet); }
+.approval-params {
+  margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; max-height: 110px; overflow: auto;
+  font-family: var(--font-mono); font-size: 11px; line-height: 1.5;
+  background: rgba(25, 20, 51, 0.05); color: var(--ink-2); white-space: pre-wrap; word-break: break-all;
+}
+.approval-timer { margin-top: 8px; font-size: 11px; color: var(--muted); }
+.approval-actions { display: flex; gap: 8px; margin-top: 10px; }
+.approval-btn {
+  flex: 1; padding: 8px 12px; border-radius: 10px; border: none; cursor: pointer;
+  font-size: 12.5px; font-weight: 800; color: #fff; transition: opacity 0.15s ease;
+}
+.approval-btn.approve { background: var(--grad-teal); }
+.approval-btn.deny { background: var(--grad-sun); }
+.approval-btn:disabled { opacity: 0.55; cursor: default; }

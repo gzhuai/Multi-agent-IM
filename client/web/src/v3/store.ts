@@ -1,10 +1,11 @@
 // v3 前端状态（Zustand）：员工 / 频道 / 消息 / 设置 / 归档 / 事件流 / WS。
 
 import { create } from "zustand";
-import { DEV_USER_ID, api, errText } from "./api";
+import { ApiError, DEV_USER_ID, api, errText } from "./api";
 import { useAuthStore } from "../stores/authStore";
 import type {
   AgentEvent,
+  ApprovalRequest,
   Archive,
   Channel,
   ChannelMember,
@@ -39,6 +40,7 @@ interface V3Store {
   messagesByChannel: Record<string, ChatMessage[]>;
   activeChannelId: string | null;
   routeByMessage: Record<string, RouteInfo>;
+  approvalsByChannel: Record<string, ApprovalRequest[]>;
   feed: FeedItem[];
   agentActivity: Record<string, ActivityState>;
   thinking: Record<string, { agentId: string; agentName: string }>;
@@ -66,6 +68,7 @@ interface V3Store {
   setNudge: (channelId: string, patch: { enabled?: boolean; interval?: number }) => Promise<void>;
   nudgeNow: (channelId: string) => Promise<void>;
   contextOp: (channelId: string, op: "compress" | "archive" | "reset") => Promise<void>;
+  resolveApproval: (channelId: string, approvalId: string, approved: boolean, comment?: string) => Promise<void>;
 }
 
 let localIdSeq = 0;
@@ -112,6 +115,7 @@ export const useV3Store = create<V3Store>((set, get) => ({
   messagesByChannel: {},
   activeChannelId: null,
   routeByMessage: {},
+  approvalsByChannel: {},
   feed: [],
   agentActivity: {},
   thinking: {},
@@ -298,6 +302,79 @@ export const useV3Store = create<V3Store>((set, get) => ({
     if (type === "agent_event") {
       const ev = data as unknown as AgentEvent;
       const channelId = ev.payload?.channel_id || "";
+      const payload = ev.payload || {};
+
+      if (ev.event === "approval_needed") {
+        const approval: ApprovalRequest = {
+          approval_id: String(payload.approval_id || ""),
+          agent_id: ev.agent_id,
+          agent_name: ev.agent_name || ev.agent_id || "员工",
+          channel_id: channelId,
+          tool_name: String(payload.tool_name || "操作"),
+          action_description: payload.action_description ? String(payload.action_description) : undefined,
+          risk_level: payload.risk_level ? String(payload.risk_level) : undefined,
+          tool_params:
+            payload.tool_params && typeof payload.tool_params === "object"
+              ? (payload.tool_params as Record<string, unknown>)
+              : undefined,
+          timeout_seconds: typeof payload.timeout_seconds === "number" ? payload.timeout_seconds : undefined,
+          received_at: Date.now(),
+        };
+        if (!approval.approval_id || !channelId) return;
+        set((s) => {
+          const cur = s.approvalsByChannel[channelId] ?? [];
+          if (cur.some((a) => a.approval_id === approval.approval_id)) return {};
+          return {
+            approvalsByChannel: { ...s.approvalsByChannel, [channelId]: [...cur, approval] },
+            feed: [
+              {
+                id: localId("feed"),
+                ts: Date.now(),
+                text: `${approval.agent_name} 请求审批：${approval.tool_name}`,
+                tone: "warn",
+              },
+              ...s.feed,
+            ].slice(0, 60),
+          };
+        });
+        return;
+      }
+
+      if (
+        ev.event === "approval_granted" ||
+        ev.event === "approval_denied" ||
+        ev.event === "approval_timeout"
+      ) {
+        const approvalId = String(payload.approval_id || "");
+        const label =
+          ev.event === "approval_granted"
+            ? "已批准"
+            : ev.event === "approval_denied"
+              ? "已拒绝"
+              : "审批超时（自动拒绝）";
+        set((s) => {
+          const next: Record<string, ApprovalRequest[]> = { ...s.approvalsByChannel };
+          Object.keys(next).forEach((cid) => {
+            const list = next[cid] ?? [];
+            const filtered = list.filter((a) => a.approval_id !== approvalId);
+            if (filtered.length !== list.length) next[cid] = filtered;
+          });
+          return {
+            approvalsByChannel: next,
+            feed: [
+              {
+                id: localId("feed"),
+                ts: Date.now(),
+                text: `${ev.agent_name || ev.agent_id || "员工"} · ${label}`,
+                tone: ev.event === "approval_granted" ? "ok" : "hot",
+              },
+              ...s.feed,
+            ].slice(0, 60),
+          };
+        });
+        return;
+      }
+
       const { text, tone } = feedFromEvent(ev);
       set((s) => {
         const thinking = { ...s.thinking };
@@ -362,6 +439,31 @@ export const useV3Store = create<V3Store>((set, get) => ({
       await get().refreshChannelData(channelId);
     } catch (e) {
       get().showToast(`操作失败：${errText(e)}`);
+    }
+  },
+
+  resolveApproval: async (channelId, approvalId, approved, comment) => {
+    try {
+      await api.approvals.resolve(approvalId, { approved, comment });
+      set((s) => ({
+        approvalsByChannel: {
+          ...s.approvalsByChannel,
+          [channelId]: (s.approvalsByChannel[channelId] ?? []).filter((a) => a.approval_id !== approvalId),
+        },
+      }));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        // 已超时或被其他端处理：移除过期卡片
+        set((s) => ({
+          approvalsByChannel: {
+            ...s.approvalsByChannel,
+            [channelId]: (s.approvalsByChannel[channelId] ?? []).filter((a) => a.approval_id !== approvalId),
+          },
+        }));
+        get().showToast("审批已过期或已处理");
+        return;
+      }
+      get().showToast(`审批提交失败：${errText(e)}`);
     }
   },
 }));

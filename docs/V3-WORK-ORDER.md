@@ -306,8 +306,19 @@ class AgentPlatformAdapter(Protocol):
 | 2026-12-23 | **P4 真机端到端联调（通过）** | Docker 启动 PG/Redis（镜像经 `docker.1panel.live` 拉取后 tag 为 `pgvector/pgvector:pg16` / `redis:7-alpine`）；应用迁移 + 种子；启动 im-core(:8080) / agent-runtime Adapter Host(:50051) / vite(:5173)。真实浏览器（Playwright）验证：① UI 加载种子数据 + WS 实时连接；② 发「@辛西亚 …」→ DeepSeek 回复 + 回复里 @盖茨 → 自动接力盖茨回复；③ @ClaudeCode → 本机 claude CLI 真实回复（`真实 CLI` 徽章 + `claude -p · 1 turns · $0.0936 · 0.6s` 工具卡）；④ 「立即督促」→ 系统消息「📋 督促巡检 #1 → 群主 辛西亚」+ 群主巡检回复 + @盖茨 接力；⑤ 不 @ 发消息 → 「路由 · 未 @ → 群主兜底：辛西亚」；⑥ 龙虾办公室实时三区/动态流（有人类对话期间 对话中 3 人、实时动态「开始思考/完成回复/路由」）；⑦ API：`context/compress` 18400→9200；`POST /api/employees`(local_dev) 经 Adapter Host 在 `data/adapters/employees/<id>/` 写出 `SOUL.md` + 角色文档；`POST /api/employees`(openclaw) → 503 + `unavailable:"true"` |
 | 2026-12-23 | **联调中发现并修复** | ① `ListDueNudges` SQL：`$1` 需显式 `::timestamptz`（否则报 `timestamp with time zone <= interval`，督促定时器每秒报错）；② 系统消息 `sender_id` 需为 UUID（`messages.sender_id` 为 UUID NOT NULL）→ 防环/督促系统消息改用 `00000000-0000-4000-8000-000000000000`，落库成功；③ 关闭 v2 `AutonomyManager`（每 3 分钟唤醒空闲 Agent 已被 v3 督促取代，且触发旧 `/api/agents` 报错） |
 
+| 2026-12-24 | **P0-1 审批往返（审批流闭环）** | Python `adapters/approval.py`（`ApprovalBroker`：`approval_needed` → 等待 → `approval_granted/denied/timeout`，幂等、超时自动拒绝）；`AdapterHost` 新增 `POST /approvals/{id}`（`grpc_server` 路由 + ThreadingHTTPServer + Adapter 专用事件循环，解决 send 阻塞时审批无法并发的死锁）；Claude Code 适配器默认执行前请求审批（`require_approval` 可配置，拒绝不执行 CLI 并回「操作未获人类批准」）；im-core `POST /api/approvals/{id}`（`handler/approval_handler.go` + `service/approval.go`，404 过期映射）；前端 `ApprovalCard` + store `approvalsByChannel`（needed/granted/denied/timeout 事件）+ 倒计时自动拒绝。真机 E2E：`approval_needed` → im-core 回传拒绝 → `approval_denied` → 拒绝消息落库，第二次回传 404 |
+| 2026-12-24 | **P0-2 JWT 鉴权** | 前端 Vite `/api` + `/ws` 代理改走 API Gateway :3000；App 未登录显示 LoginPage；`useV3Socket` 带 token；authStore API 改相对路径；401 自动登出；Gateway `ProxyToIMCore` 注入并覆盖 `X-User-ID`/`X-Username`；种子 dev 用户写入 bcrypt hash（密码 `dev123456`，旧库 placeholder 自动补齐）；`run-v3.sh` 启动 Gateway。验证：未带 token 401、登录得 token、鉴权后员工 7 / 频道 2、伪造 X-User-ID 无效、WS 经 vite→gateway 鉴权握手成功 |
+| 2026-12-24 | **P0-3 种子员工灵魂生效** | im-core `BuildDispatchEnvelope` 的 `to_employee` 携带 `soul`；local_dev 在无 SOUL.md 时用信封 soul 作 system prompt 兜底；补 Go/Python 单测 |
+| 2026-12-24 | **测试（v3.1 P0）** | Go im-core **133 PASS**、api-gateway 1 PASS、Python **193 passed, 6 skipped**、前端 6 passed + build 通过 |
+
+| 2026-12-24 | **P1 Hermes v3 适配器（真实联调通过）** | 新增 `src/adapters/hermes.py`（注册 `hermes`；健康检查 `which hermes`；provision 写 SOUL.md/角色文档；send 调本机 `hermes chat -q <prompt> -Q --max-turns N`，解析去 ANSI/⚠ 告警噪音 + stderr session_id，回复带 `hermes chat` 工具卡 + `real:true`；员工 soul 注入 prompt；默认执行前走审批往返）。向导新增 Hermes 说明与工作目录。真机 E2E：创建员工→provision 写出 SOUL.md→WS @赫尔墨斯→approval_needed→批准→真实 Hermes CLI 回复「收到」→ingest 落库；全链路 15s。顺带修复事件桥重复广播（EventDeduper，2s 窗口去重）。测试：Python **199 passed, 6 skipped**、Go im-core **134 PASS**、Web 6 passed + build |
+
+| 2026-12-24 | **P1 多员工隔离：Hermes profile 隔离 + OpenClaw 真实联调** | Hermes：`provision` 调 `hermes profile create <name> --clone` 建独立 profile（`~/.hermes/profiles/<name>`，独立配置/记忆/session/skills/SOUL.md），员工 soul 写入 profile SOUL.md，`send` 带 `--profile`；id 幂等。OpenClaw：重装 `openclaw@2026.7.1`（Node 22.23.4-6，`~/.local/bin/openclaw` wrapper）+ `@openclaw/deepseek-provider` 插件 + `~/.openclaw/.env` 有效 key；适配器改为真实 CLI：`openclaw agents add <id> --non-interactive --workspace` + `openclaw models --agent <id> auth paste-api-key --provider deepseek` + `openclaw agent --local --agent <id> --message --json`，一员工一隔离 agent（独立 workspace/agentDir/sessions/auth）；恢复审批默认开启。修复 Redeploy 未应用/持久化 provision 结果（`UpdatePlacement` + PostgresStore SQL + 2 个 fake）。真机验证：2 个 Hermes 员工（不同 profile/SOUL）与 2 个 OpenClaw 员工（不同 agentDir/SOUL/session）均真实回复「收到」并经 ingest 落库。测试：Python **205 passed, 6 skipped**、Go im-core **134 PASS** |
+
 **联调后待办（v3.1）**：
-- 审批往返：Adapter 发 `approval_needed` 事件 → 前端 ApprovalCard → 回传决定（当前 HIGH 风险操作在适配器侧直接执行）
-- Hermes 适配器（wrapper 服务）+ Codex 适配器
-- 前端「新建项目组」联调确认（PATCH `/api/conversations/{id}` 设 owner/公告已就绪）；成员状态改用最近 agent_event 判断（当前 idle 逻辑够用）
-- 开放接口 JWT 鉴权（当前 dev 经 vite 代理直连 im-core，无鉴权）
+- [x] 审批往返（v3.1 完成，见上）
+- [x] Hermes 适配器（v3.1 完成，见上；支持多员工）
+- [x] OpenClaw 真实联调（v3.1 完成，见上；支持多员工）
+- [ ] Codex 适配器
+- [ ] 前端「新建项目组」联调确认（PATCH `/api/conversations/{id}` 设 owner/公告已就绪）；成员状态改用最近 agent_event 判断（当前 idle 逻辑够用）
+- [x] 开放接口 JWT 鉴权（v3.1 完成，见上；im-core :8080 仍为开发直连端口）

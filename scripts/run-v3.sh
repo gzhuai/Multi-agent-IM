@@ -23,21 +23,23 @@ echo "[3/5] 应用 v3 迁移 + 演示种子数据..."
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < deploy/migrations/02-v3.sql
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < scripts/seed-v3-demo.sql
 
-echo "[4/5] 启动 im-core (:8080) 与 agent-runtime / Adapter Host (:50051)..."
+echo "[4/5] 启动 im-core (:8080)、API Gateway (:3000) 与 agent-runtime / Adapter Host (:50051)..."
 ( cd server/im-core && go run ./cmd/server/main.go ) &
 IM_CORE_PID=$!
-( cd server/agent-runtime && IM_CORE_URL="http://localhost:8080" python -m agent_runtime.app ) &
+( cd server/api-gateway && go run ./cmd/server/main.go ) &
+GATEWAY_PID=$!
+( cd server/agent-runtime && PY=python; [ -x .venv/bin/python ] && PY=.venv/bin/python; IM_CORE_URL="http://localhost:8080" "$PY" -m agent_runtime.app ) &
 RUNTIME_PID=$!
 
 cleanup() {
-  kill "$IM_CORE_PID" "$RUNTIME_PID" 2>/dev/null || true
+  kill "$IM_CORE_PID" "$GATEWAY_PID" "$RUNTIME_PID" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
 sleep 2
 echo "[5/5] 启动前端 (:5173)..."
 echo ""
-echo "  ✅ 打开 http://localhost:5173"
+echo "  ✅ 打开 http://localhost:5173（登录页：dev / dev123456）"
 echo "     - 消息页 @某个员工（或直接发消息让群主兜底）"
 echo "     - Claude Code 工人是真实本机 claude CLI"
 echo "     - Ctrl+C 停止 im-core / agent-runtime / 前端（基础设施用 docker compose down 停止）"

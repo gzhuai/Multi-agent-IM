@@ -58,6 +58,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       data = text;
     }
   }
+  if (resp.status === 401 && useAuthStore.getState().token) {
+    useAuthStore.getState().logout();
+  }
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
     if (data && typeof data === "object" && data !== null) {
@@ -130,6 +133,13 @@ export const api = {
     save: (body: Record<string, unknown>, note: string) => put<CoreConfig>("/api/core-config", { body, note }),
     versions: () =>
       get<{ versions: CoreConfigVersion[] }>("/api/core-config/versions").then((r) => r.versions ?? []),
+  },
+  approvals: {
+    resolve: (approvalId: string, body: { approved: boolean; comment?: string }) =>
+      post<{ ok: boolean; approval_id: string; approved: boolean }>(
+        `/api/approvals/${enc(approvalId)}`,
+        body,
+      ),
   },
 };
 

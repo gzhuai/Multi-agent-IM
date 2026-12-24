@@ -99,7 +99,10 @@ export function LoginPage() {
             </button>
           </form>
 
-          <p className="text-center mt-6 text-sm text-surface-muted">
+          <p className="text-center mt-4 text-xs text-surface-muted">
+            本地演示账号：dev / dev123456
+          </p>
+          <p className="text-center mt-3 text-sm text-surface-muted">
             {isRegister ? "已有账号？" : "还没有账号？"}
             <button onClick={() => { setIsRegister(!isRegister); setError(""); }}
               className="text-brand-500 hover:text-brand-600 font-medium ml-1">

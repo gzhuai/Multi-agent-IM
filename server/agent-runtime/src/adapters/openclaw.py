@@ -1,25 +1,28 @@
-"""OpenClawAdapter — OpenClaw 平台适配器（P2-3）。
+"""OpenClawAdapter — 本机 OpenClaw CLI 适配器（v3.1 多员工真实联调）。
 
-OpenClaw 是员工实际居住的外部平台。支持两种接入方式：
+OpenClaw 原生支持「一个 gateway/CLI 下多个隔离 agent」：
+  - 每个 agent 有独立 workspace、agentDir（鉴权/模型注册）、session store
+  - `openclaw agents add <id> --non-interactive --workspace <dir>` 创建隔离 agent
+  - `openclaw models --agent <id> auth paste-api-key --provider deepseek` 写该 agent 的鉴权
+  - `openclaw agent --local --agent <id> --message <prompt> --json` 执行一轮并返回 JSON
 
-  1) HTTP 网关模式：placement.config.base_url（或环境变量 OPENCLAW_BASE_URL）指向 OpenClaw 网关；
-     send 时 POST {base_url}/agent/think（Bearer OPENCLAW_API_KEY），
-     响应里的 text / reply / result 作为回复回传。
-  2) 本机 CLI 模式：检测到 `openclaw` 可执行文件时，provision 在本地工作区写入 SOUL.md 与角色文档；
-     send 需要配置网关地址（否则抛 AdapterUnavailableError，由上层提示回退 local_dev）。
-
-本机未安装 OpenClaw 且未配置 OPENCLAW_BASE_URL 时：health_check()=False，
-provision / send 抛 AdapterUnavailableError（Host 映射为 HTTP 503）。
+本适配器：
+  - provision：为员工生成稳定的 OpenClaw agent id（v3<agent_id 去符号>），
+    调用 agents add 创建隔离实例 + 写该 agent 的 DeepSeek 鉴权 profile + 写出 SOUL.md/角色文档
+  - send：`openclaw agent --local --agent <id> ...`（默认执行前走审批往返）
+  - 响应解析：payloads[].text → 回复正文；meta.agentMeta.sessionId / durationMs → 工具卡
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
+import re
 import shutil
-from typing import Any
-
-import httpx
+import time
+from typing import Any, Awaitable, Callable
 
 from adapters.base import (
     CAP_CHAT,
@@ -40,7 +43,65 @@ from adapters.docs import write_role_docs
 
 logger = logging.getLogger(__name__)
 
-UNAVAILABLE_MSG = "OpenClaw 未安装：未找到 openclaw CLI，也未配置 OPENCLAW_BASE_URL"
+DEFAULT_MAX_TURNS = 4
+DEFAULT_TIMEOUT_S = 180.0
+DEFAULT_AUTH_PROVIDER = "deepseek"
+UNAVAILABLE_MSG = "OpenClaw 未安装：未找到 openclaw CLI（openclaw --version 不可用）"
+
+RunnerFn = Callable[[list[str], str, str], Awaitable[tuple[int, str, str]]]
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_AGENT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def openclaw_agent_id(agent_id: str) -> str:
+    """为员工生成合法的 OpenClaw agent id（小写字母数字，v3<agent_id 去符号后前32位>）。"""
+    clean = re.sub(r"[^a-z0-9]", "", (agent_id or "").lower())
+    if not clean:
+        clean = "employee"
+    return "v3" + clean[:32]
+
+
+def parse_openclaw_agent_output(stdout: str) -> dict[str, Any]:
+    """解析 `openclaw agent --json` 输出（容忍 ANSI / 前置日志噪音）。"""
+    clean = _ANSI_RE.sub("", stdout or "")
+    idx = clean.find("{")
+    data: dict[str, Any] = {}
+    if idx >= 0:
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(clean[idx:])
+            if isinstance(obj, dict):
+                data = obj
+        except json.JSONDecodeError:
+            data = {}
+    if not data:
+        for line in reversed(clean.splitlines()):
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict):
+                        data = obj
+                        break
+                except json.JSONDecodeError:
+                    continue
+
+    texts: list[str] = []
+    for p in data.get("payloads") or []:
+        if isinstance(p, dict):
+            t = str(p.get("text") or "").strip()
+            if t:
+                texts.append(t)
+    meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    agent_meta = meta.get("agentMeta") if isinstance(meta.get("agentMeta"), dict) else {}
+    return {
+        "text": "\n".join(texts).strip(),
+        "session_id": str(agent_meta.get("sessionId") or ""),
+        "provider": str(agent_meta.get("provider") or ""),
+        "model": str(agent_meta.get("model") or ""),
+        "duration_ms": int(meta.get("durationMs") or 0),
+        "stop_reason": str(meta.get("stopReason") or ""),
+    }
 
 
 @register_adapter("openclaw")
@@ -52,18 +113,18 @@ class OpenClawAdapter(AgentPlatformAdapter):
         self,
         context: AdapterContext | None = None,
         *,
-        http_client: Any | None = None,
         which=shutil.which,
-        base_url: str | None = None,
+        runner: RunnerFn | None = None,
+        state_dir: str | None = None,
         api_key: str | None = None,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
     ):
         super().__init__(context)
-        self.http_client = http_client
         self._which = which
-        self._base_url = base_url
+        self._runner = runner
+        self._state_dir = state_dir
         self._api_key = api_key
-
-    # ── 可用性 ──────────────────────────────────────────────────
+        self.timeout_s = timeout_s
 
     def cli_available(self) -> bool:
         try:
@@ -71,19 +132,26 @@ class OpenClawAdapter(AgentPlatformAdapter):
         except Exception:  # pragma: no cover - defensive
             return False
 
-    def gateway_base_url(self, placement: dict[str, Any] | None = None) -> str:
-        if isinstance(placement, dict):
-            cfg = placement.get("config") or {}
-            if isinstance(cfg, dict) and cfg.get("base_url"):
-                return str(cfg["base_url"]).rstrip("/")
-        base = self._base_url if self._base_url is not None else os.getenv("OPENCLAW_BASE_URL", "")
-        return (base or "").rstrip("/")
-
-    def is_available(self, placement: dict[str, Any] | None = None) -> bool:
-        return bool(self.gateway_base_url(placement)) or self.cli_available()
+    def is_available(self) -> bool:
+        return self._runner is not None or self.cli_available()
 
     async def health_check(self) -> bool:
         return self.is_available()
+
+    def state_dir(self) -> str:
+        return self._state_dir or os.getenv("OPENCLAW_STATE_DIR") or os.path.expanduser("~/.openclaw")
+
+    def agent_dir(self, oc_id: str) -> str:
+        return os.path.join(self.state_dir(), "agents", oc_id)
+
+    def _resolve_api_key(self) -> str:
+        if self._api_key is not None:
+            return self._api_key.strip()
+        for env_name in ("DEEPSEEK_API_KEY", "OPENCLAW_API_KEY"):
+            val = (os.getenv(env_name) or "").strip()
+            if val and not val.lower().startswith("your-"):
+                return val
+        return ""
 
     # ── 安置 ────────────────────────────────────────────────────
 
@@ -91,25 +159,78 @@ class OpenClawAdapter(AgentPlatformAdapter):
         agent_id = str(spec.get("agent_id") or "").strip()
         if not agent_id:
             raise AdapterError("agent_id is required for openclaw provision")
-        base = self.gateway_base_url()
-        if not base and not self.cli_available():
+        if not self.is_available():
             raise AdapterUnavailableError(UNAVAILABLE_MSG)
         workspace = spec.get("workspace") or os.path.join(self.ctx.data_dir, "openclaw", agent_id)
         try:
+            os.makedirs(workspace, exist_ok=True)
+        except OSError as exc:
+            raise AdapterError(f"cannot create workspace: {exc}") from exc
+
+        prev_cfg = spec.get("config") if isinstance(spec.get("config"), dict) else {}
+        prev_id = str(prev_cfg.get("openclaw_agent_id") or "").strip().lower()
+        oc_id = prev_id if _AGENT_ID_RE.match(prev_id) else openclaw_agent_id(agent_id)
+
+        runner = self._runner or self._default_run
+        agent_dir = self.agent_dir(oc_id)
+        if not os.path.isdir(agent_dir):
+            args = [
+                "openclaw", "agents", "add", oc_id,
+                "--non-interactive", "--workspace", workspace, "--json",
+            ]
+            model = str(spec.get("openclaw_model") or prev_cfg.get("openclaw_model") or "").strip()
+            if model and "/" in model:
+                args += ["--model", model]
+            try:
+                rc, out, err = await runner(args, "", workspace)
+            except AdapterUnavailableError:
+                raise
+            except Exception as exc:
+                raise AdapterError(f"create openclaw agent failed: {exc}") from exc
+            if rc != 0 and not os.path.isdir(agent_dir):
+                detail = _ANSI_RE.sub("", (err or out or "")).strip()[:300]
+                raise AdapterError(f"create openclaw agent failed (exit {rc}): {detail}")
+            try:
+                os.makedirs(os.path.join(agent_dir, "agent"), exist_ok=True)
+            except OSError as exc:
+                raise AdapterError(f"cannot prepare openclaw agent dir: {exc}") from exc
+
+        # agents add 会生成默认 workspace bootstrap 文件；在其后用员工设定覆盖 SOUL.md / 角色文档
+        try:
             written = write_role_docs(workspace, spec)
         except OSError as exc:
-            raise AdapterError(f"cannot write workspace: {exc}") from exc
-        endpoint = f"openclaw://local/agent-{agent_id[:8]}" if not base else f"{base}/agents/{agent_id}"
+            raise AdapterError(f"cannot write workspace docs: {exc}") from exc
+
+        # 每个隔离 agent 有独立 auth profile；把 DeepSeek key 写进该 agent 的鉴权存储
+        provider = str(prev_cfg.get("auth_provider") or DEFAULT_AUTH_PROVIDER).strip() or DEFAULT_AUTH_PROVIDER
+        api_key = self._resolve_api_key()
+        if api_key:
+            auth_args = [
+                "openclaw", "models", "--agent", oc_id,
+                "auth", "paste-api-key", "--provider", provider,
+            ]
+            try:
+                rc, out, err = await runner(auth_args, api_key, workspace)
+            except AdapterUnavailableError:
+                raise
+            except Exception as exc:
+                raise AdapterError(f"openclaw auth setup failed: {exc}") from exc
+            if rc != 0:
+                detail = _ANSI_RE.sub("", (err or out or "")).strip()[:300]
+                raise AdapterError(f"openclaw auth setup failed (exit {rc}): {detail}")
+
         return {
             "agent_id": agent_id,
             "platform": "openclaw",
-            "endpoint": endpoint,
+            "endpoint": f"openclaw://local/agent-{oc_id}",
             "workspace": workspace,
             "channels": spec.get("channels") or ["内部 IM"],
             "status": "active",
             "config": {
-                "base_url": base,
-                "mode": "http" if base else "cli-local",
+                "openclaw_agent_id": oc_id,
+                "require_approval": spec.get("require_approval", True),
+                "auth_provider": provider,
+                "model": spec.get("openclaw_model") or prev_cfg.get("openclaw_model") or "",
                 "docs": written,
             },
         }
@@ -117,51 +238,162 @@ class OpenClawAdapter(AgentPlatformAdapter):
     # ── 消息 ────────────────────────────────────────────────────
 
     async def send(self, placement: dict[str, Any], envelope: dict[str, Any]) -> dict[str, Any]:
+        if not self.is_available():
+            raise AdapterUnavailableError(UNAVAILABLE_MSG)
+
         emp_id, emp_name = envelope_target(envelope)
         agent_id = str(placement.get("agent_id") or emp_id or "")
         agent_name = emp_name or str(placement.get("agent_name") or agent_id)
         channel_id = envelope_channel(envelope)
 
-        base = self.gateway_base_url(placement)
-        if not base:
-            if self.cli_available():
-                raise AdapterUnavailableError(
-                    "OpenClaw 已安装但未配置网关地址（OPENCLAW_BASE_URL / placement.config.base_url）"
-                )
-            raise AdapterUnavailableError(UNAVAILABLE_MSG)
+        cfg = placement.get("config") or {}
+        oc_id = str(cfg.get("openclaw_agent_id") or "").strip().lower()
+        if not _AGENT_ID_RE.match(oc_id):
+            oc_id = openclaw_agent_id(agent_id)
+        workspace = str(placement.get("workspace") or os.path.join(self.ctx.data_dir, "openclaw", agent_id))
+        try:
+            os.makedirs(workspace, exist_ok=True)
+        except OSError as exc:
+            raise AdapterError(f"cannot create workspace: {exc}") from exc
+
+        prompt = self._build_prompt(envelope, workspace)
+        args = [
+            "openclaw", "agent", "--local", "--agent", oc_id,
+            "--message", prompt, "--json",
+        ]
+
+        if self._approval_required(cfg):
+            approved = await self.ctx.approvals.request(
+                agent_id=agent_id,
+                agent_name=agent_name,
+                channel_id=channel_id,
+                tool_name="openclaw agent",
+                action_description=f"执行 OpenClaw 员工任务：{(envelope_text(envelope) or '').strip()[:120]}",
+                risk_level="high",
+                tool_params={
+                    "prompt": prompt[:300],
+                    "workspace": workspace,
+                    "openclaw_agent_id": oc_id,
+                },
+                timeout_s=cfg.get("approval_timeout_s"),
+            )
+            if not approved:
+                reply_text = "❌ 操作未获人类批准（已拒绝或超时），本次任务已取消。"
+                await self.ctx.event(agent_id, agent_name, "agent_done", {"channel_id": channel_id})
+                await self.ctx.reply(build_reply(envelope, agent_id, agent_name, reply_text))
+                return {"dispatched": False, "approved": False, "reply_text": reply_text}
 
         await self.ctx.event(
             agent_id, agent_name, "thinking",
-            {"channel_id": channel_id, "connector": "openclaw"},
+            {"channel_id": channel_id, "connector": "openclaw", "openclaw_agent_id": oc_id},
         )
-        payload = {
-            "agent_id": agent_id,
-            "channel_id": channel_id,
-            "text": envelope_text(envelope),
-            "messages": envelope_history(envelope),
-            "from": envelope.get("from") or {},
-            "mentions": envelope.get("mentions") or [],
-        }
-        headers = {"Content-Type": "application/json"}
-        key = (self._api_key if self._api_key is not None else os.getenv("OPENCLAW_API_KEY", "")).strip()
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-
-        owned = self.http_client is None
-        client = self.http_client or httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0))
+        runner = self._runner or self._default_run
+        started = time.monotonic()
         try:
-            resp = await client.post(f"{base}/agent/think", json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+            rc, stdout, stderr = await runner(args, "", workspace)
+        except AdapterError:
+            raise
         except Exception as exc:
-            raise AdapterError(f"OpenClaw 网关调用失败: {exc}") from exc
-        finally:
-            if owned:
-                await client.aclose()
+            raise AdapterError(f"openclaw CLI 执行失败: {exc}") from exc
+        dur_s = max(0.0, time.monotonic() - started)
 
-        if not isinstance(data, dict):
-            data = {}
-        text = str(data.get("text") or data.get("reply") or data.get("result") or "")
-        await self.ctx.event(agent_id, agent_name, "agent_done", {"channel_id": channel_id})
-        await self.ctx.reply(build_reply(envelope, agent_id, agent_name, text))
-        return {"dispatched": True, "reply_text": text}
+        parsed = parse_openclaw_agent_output(stdout)
+        text = parsed["text"]
+        if rc != 0 and not text:
+            detail = _ANSI_RE.sub("", (stderr or stdout or "")).strip()[:500]
+            raise AdapterError(f"openclaw CLI 退出码 {rc}: {detail}")
+        if not text:
+            text = _ANSI_RE.sub("", stdout or stderr or "").strip()[:1000] or "（空输出）"
+        if parsed["duration_ms"] > 0:
+            dur_s = parsed["duration_ms"] / 1000.0
+        session_id = parsed["session_id"]
+
+        target = f"agent {oc_id} · session {session_id}" if session_id else f"agent {oc_id}"
+        tool_blocks = [{
+            "type": "tool",
+            "name": "openclaw agent",
+            "target": target,
+            "status": f"{dur_s:.1f}s",
+        }]
+        await self.ctx.event(
+            agent_id, agent_name, "agent_done",
+            {
+                "channel_id": channel_id,
+                "session_id": session_id,
+                "openclaw_agent_id": oc_id,
+                "duration_s": round(dur_s, 3),
+            },
+        )
+        await self.ctx.reply(build_reply(
+            envelope, agent_id, agent_name, text,
+            tool_blocks=tool_blocks, real=True,
+        ))
+        return {
+            "dispatched": True,
+            "reply_text": text,
+            "session_id": session_id,
+            "duration_s": round(dur_s, 3),
+        }
+
+    @staticmethod
+    def _approval_required(cfg: dict[str, Any]) -> bool:
+        raw = cfg.get("require_approval")
+        if raw is None:
+            env = (os.getenv("OPENCLAW_REQUIRE_APPROVAL") or "").strip().lower()
+            if env in ("0", "false", "no", "off"):
+                return False
+            return True
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("1", "true", "yes", "on")
+        return bool(raw)
+
+    @staticmethod
+    def _build_prompt(envelope: dict[str, Any], workspace: str) -> str:
+        text = envelope_text(envelope)
+        sender = str((envelope.get("from") or {}).get("name") or "")
+        soul = str((envelope.get("to_employee") or {}).get("soul") or "").strip()
+        if not soul:
+            soul_path = os.path.join(workspace, "SOUL.md")
+            if os.path.isfile(soul_path):
+                try:
+                    with open(soul_path, encoding="utf-8") as f:
+                        soul = f.read().strip()[:1500]
+                except OSError:
+                    soul = ""
+        lines: list[str] = []
+        if soul:
+            lines.append(f"（你的身份设定，回复时请保持这个角色：{soul}）")
+        history = envelope_history(envelope)[-4:]
+        if history:
+            lines.append("（最近对话，供参考）")
+            for h in history:
+                lines.append(str(h.get("content") or "")[:200])
+        if sender:
+            lines.append(f"（来自 {sender} 的任务）")
+        lines.append(text or "（空消息）")
+        return "\n".join(lines)
+
+    async def _default_run(self, args: list[str], stdin_text: str, cwd: str) -> tuple[int, str, str]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=cwd,
+            )
+        except FileNotFoundError as exc:
+            raise AdapterUnavailableError(UNAVAILABLE_MSG) from exc
+        try:
+            out, err = await asyncio.wait_for(
+                proc.communicate(input=(stdin_text or "").encode("utf-8")),
+                timeout=self.timeout_s,
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            raise AdapterError(f"openclaw CLI 超时（{self.timeout_s:.0f}s）")
+        return (
+            proc.returncode or 0,
+            out.decode("utf-8", "replace"),
+            err.decode("utf-8", "replace"),
+        )

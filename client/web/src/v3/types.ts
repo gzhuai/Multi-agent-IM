@@ -150,6 +150,19 @@ export interface AgentEvent {
   ts?: number;
 }
 
+export interface ApprovalRequest {
+  approval_id: string;
+  agent_id: string;
+  agent_name: string;
+  channel_id: string;
+  tool_name: string;
+  action_description?: string;
+  risk_level?: string;
+  tool_params?: Record<string, unknown>;
+  timeout_seconds?: number;
+  received_at?: number;
+}
+
 export interface RouteInfo {
   type: "route_info";
   message_id: string;

@@ -230,6 +230,30 @@ func (s *PostgresStore) UpdateEmployee(ctx context.Context, e *domain.Employee) 
 	return nil
 }
 
+// UpdatePlacement 持久化 provision 返回的最新安置信息（端点 / 工作区 / 渠道 / 配置）。
+func (s *PostgresStore) UpdatePlacement(ctx context.Context, agentID string, p *domain.Placement) error {
+	if !s.available() {
+		return errNoDB()
+	}
+	if p == nil {
+		return nil
+	}
+	status := p.Status
+	if status == "" {
+		status = domain.PlacementActive
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE placements SET endpoint = $2, workspace = $3, channels = $4::jsonb,
+			config = $5::jsonb, status = $6
+		WHERE agent_id = $1::uuid`,
+		agentID, p.Endpoint, p.Workspace, marshalJSONB(p.Channels), marshalJSONB(p.Config), status,
+	)
+	if err != nil {
+		return fmt.Errorf("update placement: %w", err)
+	}
+	return nil
+}
+
 // TouchPlacement 重新安置：将安置状态置回 active 并刷新 provisioned_at。
 func (s *PostgresStore) TouchPlacement(ctx context.Context, agentID string, at time.Time) error {
 	if !s.available() {

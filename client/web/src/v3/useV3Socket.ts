@@ -14,11 +14,12 @@ export function useV3Socket(): void {
 
     const connect = () => {
       if (disposed) return;
-      const { userId, username } = useAuthStore.getState();
+      const { userId, username, token } = useAuthStore.getState();
       const uid = userId || DEV_USER_ID;
       const uname = username || "你";
       const proto = window.location.protocol === "https:" ? "wss" : "ws";
-      const url = `${proto}://${window.location.host}/ws?user_id=${encodeURIComponent(uid)}&username=${encodeURIComponent(uname)}`;
+      const tokenParam = token ? `&token=${encodeURIComponent(token)}` : "";
+      const url = `${proto}://${window.location.host}/ws?user_id=${encodeURIComponent(uid)}&username=${encodeURIComponent(uname)}${tokenParam}`;
 
       let ws: WebSocket;
       try {

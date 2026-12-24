@@ -128,15 +128,37 @@ class AdapterHost:
     # ── 动作入口 ────────────────────────────────────────────────
 
     async def handle_post(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        """处理 POST /adapters/{name}/{action}，返回 (status_code, payload)。"""
+        """处理 POST /adapters/{name}/{action} 与 POST /approvals/{id}，返回 (status_code, payload)。"""
         parts = [p for p in (path or "").split("/") if p]
+        body = body if isinstance(body, dict) else {}
+
+        # 审批回传：POST /approvals/{approval_id} {approved, comment?, actor?}
+        if len(parts) == 2 and parts[0] == "approvals":
+            approval_id = parts[1]
+            approved = body.get("approved")
+            if not isinstance(approved, bool):
+                return 400, {"error": "approved (boolean) is required"}
+            resolved = await self.ctx.approvals.resolve(
+                approval_id,
+                approved,
+                comment=str(body.get("comment") or ""),
+                actor=str(body.get("actor") or ""),
+            )
+            if not resolved:
+                return 404, {"error": f"approval not found or already resolved: {approval_id}"}
+            return 200, {
+                "ok": True,
+                "resolved": True,
+                "approval_id": approval_id,
+                "approved": approved,
+            }
+
         if len(parts) < 3 or parts[0] != "adapters":
             return 404, {"error": "not found"}
         name, action = parts[1], parts[2]
         adapter = self._adapters.get(name)
         if adapter is None:
             return 404, {"error": f"unknown adapter: {name}"}
-        body = body if isinstance(body, dict) else {}
 
         try:
             if action == "provision":

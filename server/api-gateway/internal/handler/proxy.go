@@ -57,6 +57,15 @@ func (p *Proxy) ProxyToIMCore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxyReq.Header = r.Header.Clone()
+	// 身份头只信任网关从 JWT 解析出的结果，覆盖客户端伪造值
+	proxyReq.Header.Del("X-User-ID")
+	proxyReq.Header.Del("X-Username")
+	if uid := middleware.UserIDFromContext(r.Context()); uid != "" {
+		proxyReq.Header.Set("X-User-ID", uid)
+	}
+	if uname := middleware.UsernameFromContext(r.Context()); uname != "" {
+		proxyReq.Header.Set("X-Username", uname)
+	}
 
 	resp, err := p.client.Do(proxyReq)
 	if err != nil {
@@ -81,6 +90,9 @@ func (p *Proxy) ProxyWebSocket(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.UserIDFromContext(r.Context())
 	if userID != "" {
 		r.Header.Set("X-User-ID", userID)
+	}
+	if uname := middleware.UsernameFromContext(r.Context()); uname != "" {
+		r.Header.Set("X-Username", uname)
 	}
 	p.wsProxy.ServeHTTP(w, r)
 }

@@ -6,9 +6,10 @@ Phase 2+ migrates to gRPC using the generated proto stubs.
 """
 
 import asyncio
+import threading
 import json
 import logging
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from agent_runtime.config import Config
@@ -28,6 +29,8 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
     connector_router: ConnectorRouter = None  # v2: 双轨路由器
     adapter_host = None  # v3: AdapterHost (adapters/host.py)
     _loop: asyncio.AbstractEventLoop = None
+    _adapter_loop: asyncio.AbstractEventLoop = None
+    _adapter_loop_thread = None
 
     @classmethod
     def _get_loop(cls):
@@ -40,6 +43,32 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
     def _run(coro):
         loop = AgentAPIHandler._get_loop()
         return loop.run_until_complete(coro)
+
+    @classmethod
+    def _get_adapter_loop(cls):
+        """Adapter Host 专用常驻事件循环（后台线程）。
+
+        send 会阻塞等待人类审批，审批回传要从另一个 HTTP 线程并发进入；
+        全部适配器协程跑在这条循环上，避免 run_until_complete 重入死锁。
+        """
+        if cls._adapter_loop is not None and cls._adapter_loop.is_running():
+            return cls._adapter_loop
+        loop = asyncio.new_event_loop()
+
+        def _run_forever():
+            asyncio.set_event_loop(loop)
+            loop.run_forever()
+
+        t = threading.Thread(target=_run_forever, name="adapter-host-loop", daemon=True)
+        t.start()
+        cls._adapter_loop = loop
+        cls._adapter_loop_thread = t
+        return loop
+
+    @classmethod
+    def _run_adapter(cls, coro):
+        loop = cls._get_adapter_loop()
+        return asyncio.run_coroutine_threadsafe(coro, loop).result()
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -103,7 +132,7 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         body = self._read_body()
 
-        if path.startswith("/adapters/"):
+        if path.startswith("/adapters/") or path.startswith("/approvals/"):
             self._handle_adapter_post(body)
             return
 
@@ -311,14 +340,14 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
         if host is None:
             self._json(503, {"error": "adapter host not initialized"})
             return
-        self._json(200, {"adapters": self._run(host.list_adapters())})
+        self._json(200, {"adapters": self._run_adapter(host.list_adapters())})
 
     def _handle_adapter_post(self, body: dict):
         host = AgentAPIHandler.adapter_host
         if host is None:
             self._json(503, {"error": "adapter host not initialized"})
             return
-        status, data = self._run(host.handle_post(urlparse(self.path).path, body))
+        status, data = self._run_adapter(host.handle_post(urlparse(self.path).path, body))
         self._json(status, data)
 
     def _read_body(self) -> dict:
@@ -366,7 +395,7 @@ class AgentRuntimeServer:
         self.host = "0.0.0.0"
         self.port = cfg.grpc_port
         self.db = db
-        self._server: HTTPServer | None = None
+        self._server: ThreadingHTTPServer | None = None
 
         # Create core services
         agent_service = AgentService(db)
@@ -394,7 +423,7 @@ class AgentRuntimeServer:
             AgentAPIHandler.adapter_host = None
 
     async def start(self):
-        self._server = HTTPServer((self.host, self.port), AgentAPIHandler)
+        self._server = ThreadingHTTPServer((self.host, self.port), AgentAPIHandler)
         logger.info(f"Agent Runtime API server on {self.host}:{self.port}")
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._server.serve_forever)

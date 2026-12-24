@@ -13,8 +13,12 @@ VALUES ('2b711d7c-29b1-429c-b61d-e93ddaa46e41', 'Default Org')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO users (id, organization_id, username, display_name, email, password_hash)
-VALUES ('11111111-1111-1111-1111-111111111111', '2b711d7c-29b1-429c-b61d-e93ddaa46e41', 'dev', '你 · CEO', 'dev@example.com', 'dev-placeholder')
+VALUES ('11111111-1111-1111-1111-111111111111', '2b711d7c-29b1-429c-b61d-e93ddaa46e41', 'dev', '你 · CEO', 'dev@example.com', '$2y$10$YqBXMddGtxh4Z.tM/8N2suWIUX.8voEV7G5/HnLx1i.6ZxYNym.Oq')
 ON CONFLICT (id) DO NOTHING;
+
+-- 已有库中 dev 用户仍是占位密码时补齐为真实 bcrypt（默认密码 dev123456）
+UPDATE users SET password_hash = '$2y$10$YqBXMddGtxh4Z.tM/8N2suWIUX.8voEV7G5/HnLx1i.6ZxYNym.Oq'
+WHERE id = '11111111-1111-1111-1111-111111111111' AND password_hash = 'dev-placeholder';
 
 -- 员工（身份名片）
 INSERT INTO agents (

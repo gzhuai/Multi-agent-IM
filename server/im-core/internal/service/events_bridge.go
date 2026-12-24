@@ -5,9 +5,39 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/multi-agent-im/im-core/internal/repository"
 )
+
+// EventDeduper 抑制短时间内的重复事件。
+// Adapter Host 会把同一事件同时发布到 agent:<id>:events 与 channel:<id>:events，
+// 事件桥两个模式都会收到 → 用事件 payload 做 key 在窗口内去重。
+type EventDeduper struct {
+	window time.Duration
+	seen   map[string]time.Time
+}
+
+func NewEventDeduper(window time.Duration) *EventDeduper {
+	return &EventDeduper{window: window, seen: map[string]time.Time{}}
+}
+
+func (d *EventDeduper) Allow(payload []byte, now time.Time) bool {
+	key := string(payload)
+	if last, ok := d.seen[key]; ok && now.Sub(last) < d.window {
+		return false
+	}
+	// 顺手清理过期项，防止内存无限增长
+	if len(d.seen) > 256 {
+		for k, t := range d.seen {
+			if now.Sub(t) >= d.window {
+				delete(d.seen, k)
+			}
+		}
+	}
+	d.seen[key] = now
+	return true
+}
 
 // ───────────────────────────────────────────────────────────────────────────
 // v3 事件桥（P1-5）：Adapter Host / agent-runtime 的 EventBus（Redis Pub/Sub）
@@ -108,6 +138,7 @@ func (b *EventBridge) Run(ctx context.Context) {
 	log.Printf("[events-bridge] subscribed to %v", b.Patterns())
 
 	ch := pubsub.Channel()
+	dedupe := NewEventDeduper(2 * time.Second)
 	for {
 		select {
 		case <-ctx.Done():
@@ -118,6 +149,9 @@ func (b *EventBridge) Run(ctx context.Context) {
 			}
 			channelID, payload, ok := NormalizeAgentEvent([]byte(msg.Payload), msg.Channel)
 			if !ok {
+				continue
+			}
+			if !dedupe.Allow(payload, time.Now()) {
 				continue
 			}
 			b.sink.BroadcastEvent(channelID, payload)

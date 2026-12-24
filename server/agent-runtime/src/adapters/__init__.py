@@ -25,6 +25,7 @@ from adapters.base import (
 import adapters.local_dev  # noqa: F401,E402
 import adapters.openclaw  # noqa: F401,E402
 import adapters.claude_code  # noqa: F401,E402
+import adapters.hermes  # noqa: F401,E402
 
 __all__ = [
     "ADAPTER_REGISTRY",

@@ -55,6 +55,14 @@ func (f *hEmpStore) UpdateEmployee(_ context.Context, e *domain.Employee) error 
 	f.employees[e.ID] = &cp
 	return nil
 }
+func (f *hEmpStore) UpdatePlacement(_ context.Context, agentID string, p *domain.Placement) error {
+	if e, ok := f.employees[agentID]; ok && e.Placement != nil && p != nil {
+		cp := *p
+		e.Placement = &cp
+	}
+	return nil
+}
+
 func (f *hEmpStore) TouchPlacement(_ context.Context, agentID string, _ time.Time) error {
 	f.touched = append(f.touched, agentID)
 	return nil

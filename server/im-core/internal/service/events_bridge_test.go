@@ -97,3 +97,13 @@ func TestEventBridge_EventSinkSatisfied(t *testing.T) {
 	var sink EventSink = &recordingSink{}
 	sink.BroadcastEvent("c1", []byte(`{}`))
 }
+
+func TestEventDeduper_SuppressesDuplicateWithinWindow(t *testing.T) {
+	d := NewEventDeduper(2 * time.Second)
+	payload := []byte(`{"type":"agent_event","agent_id":"emp_h","event":"thinking","ts":1797948895}`)
+	now := time.Unix(100, 0)
+	assert.True(t, d.Allow(payload, now))
+	assert.False(t, d.Allow(payload, now.Add(1*time.Second)), "同一事件 2s 内重复投递应被抑制")
+	assert.True(t, d.Allow([]byte(`{"type":"agent_event","agent_id":"emp_h","event":"agent_done","ts":1797948896}`), now.Add(1*time.Second)))
+	assert.True(t, d.Allow(payload, now.Add(3*time.Second)), "超过窗口后允许（防内存无限增长）")
+}

@@ -422,7 +422,7 @@ func TestBuildDispatchEnvelope_Fields(t *testing.T) {
 		ID: "m1", ChannelID: "g1", SenderID: "u1", SenderType: "human", SenderName: "你",
 		Content: "hi @盖茨", CreatedAt: created,
 	}
-	target := &domain.Employee{ID: "emp_gates", Name: "盖茨", Role: "技术负责人", Platform: domain.PlatformOpenClaw}
+	target := &domain.Employee{ID: "emp_gates", Name: "盖茨", Role: "技术负责人", Platform: domain.PlatformOpenClaw, Soul: "技术洁癖：先给方案再给风险"}
 	chain := &ChainState{ID: "chain-1", Depth: 2, Visited: map[string]bool{}}
 	recent := []domain.Message{
 		{ID: "old", SenderType: "agent", SenderID: "e0", SenderName: "辛西亚", Content: "早"},
@@ -445,6 +445,7 @@ func TestBuildDispatchEnvelope_Fields(t *testing.T) {
 	assert.Equal(t, "盖茨", to["name"])
 	assert.Equal(t, "技术负责人", to["role"])
 	assert.Equal(t, "openclaw", to["platform"])
+	assert.Equal(t, "技术洁癖：先给方案再给风险", to["soul"])
 
 	from := env["from"].(map[string]any)
 	assert.Equal(t, "human", from["type"])

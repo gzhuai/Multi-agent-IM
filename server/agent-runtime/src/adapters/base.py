@@ -82,6 +82,15 @@ class AdapterContext:
     data_dir: str = "data/adapters"
     emit_event: EventCallback | None = None
     send_reply: ReplyCallback | None = None
+    approval_timeout_s: float = 300.0
+    approvals: Any = None
+
+    def __post_init__(self) -> None:
+        if self.approvals is None:
+            # 延迟导入避免 approval.py ↔ base.py 循环依赖
+            from adapters.approval import ApprovalBroker
+
+            self.approvals = ApprovalBroker(self)
 
     async def event(
         self,

@@ -10,12 +10,14 @@
 
 | 部分 | 状态 | 说明 |
 |---|---|---|
-| 平台内核（IM / 路由 / 群主兜底 / 接力防环 / 督促 / 上下文三档 / 归档 / 配置 / 事件桥） | ✅ 真实可用 | Go im-core + PostgreSQL + Redis，126 个单测 + 真机验证 |
+| 平台内核（IM / 路由 / 群主兜底 / 接力防环 / 督促 / 上下文三档 / 归档 / 配置 / 事件桥） | ✅ 真实可用 | Go im-core + PostgreSQL + Redis，133 个单测 + 真机验证 |
+| **审批往返（v3.1）** | ✅ 真实可用 | `approval_needed` → 前端 ApprovalCard → `POST /api/approvals/{id}` → Adapter Host 唤醒；Claude Code 默认执行前需人类批准（拒绝/超时自动取消，不执行 CLI） |
+| **JWT 鉴权（v3.1）** | ✅ 真实可用 | 前端经 Vite 代理走 API Gateway（:3000）JWT；Gateway 覆盖伪造身份头；未登录 401，登录页 dev / dev123456 |
 | 前端（消息 / 通讯录 / 安置向导 / 身份名片 / 龙虾办公室 / 核心配置） | ✅ 真实可用 | `client/web` React，`src/v3/` 下；build 全绿 |
 | **Claude Code** 员工 | ✅ **真连上** | `claude_code` 适配器调本机 `claude` CLI（headless），真实执行、真实计费/turns |
 | **local_dev** 员工（本地替身） | ✅ 真实运行 | DeepSeek API 真实生成回复（**不是** OpenClaw/Hermes）；仅对话+人格，无工具 |
-| **OpenClaw** | 🟡 适配器写好、**未联调** | 本机没装 OpenClaw → 调 provision/send 返回 503（降级路径已验证）；装上后要核对真实接口 |
-| **Hermes** | ❌ 未实现 v3 适配器 | Adapter Host 注册表里只有 `local_dev / openclaw / claude_code` |
+| **OpenClaw（v3.1）** | ✅ **真连上（可多员工）** | `openclaw` 适配器（CLI 模式）：provision 调 `openclaw agents add <id> --non-interactive --workspace <dir>` 创建隔离 agent（独立 workspace/agentDir/sessions/auth，`~/.openclaw/agents/<id>`），并用 `openclaw models --agent <id> auth paste-api-key` 写该 agent 的 DeepSeek 鉴权；send 用 `openclaw agent --local --agent <id> --message <prompt> --json`；默认执行前需人类审批 |
+| **Hermes（v3.1）** | ✅ **真连上（可多员工）** | `hermes` 适配器一员工一 profile：provision 调 `hermes profile create <name> --clone`（独立配置/记忆/session/skills/SOUL.md，`~/.hermes/profiles/<name>`），send 用 `hermes --profile <name> chat -q <prompt> -Q`；默认执行前需人类审批 |
 | Codex / Grok Bot / Antigravity / Trae / WorkBuddy / DeepSeek Harness | ❌ 未开始 | |
 
 **不是预设剧本**：只有种子数据（7 个员工、2 个项目组、3 条初始消息）是预置的；之后的消息路由、DeepSeek 生成回复、回复里 @ 了谁就触发下一跳接力、Claude Code 执行，全部是真实的（Adapter Host 日志可见 `POST https://api.deepseek.com/chat/completions 200 OK` / `claude -p` 用量）。
@@ -32,6 +34,8 @@
 | Python | 3.12+（本机 3.14） | agent-runtime（Adapter Host） |
 | Node.js | 20+ | 前端 dev |
 | Claude Code CLI | 已安装并登录（`claude --version`） | 只有测「真实 Claude Code 员工」才需要 |
+| Hermes Agent CLI | 已安装（`hermes --version`，本机 v0.18.0，已配置 provider） | 测「真实 Hermes 员工」才需要 |
+| OpenClaw CLI | 已安装（`openclaw --version`，本机 2026.7.1，需 Node ≥22.22.3；wrapper 在 `~/.local/bin/openclaw`；已装 `@openclaw/deepseek-provider` 插件并配置 `~/.openclaw/.env` 的 `DEEPSEEK_API_KEY`） | 测「真实 OpenClaw 员工」才需要 |
 | DeepSeek API Key | — | local_dev 员工生成回复用（在 `.env` 里配置） |
 
 ### 1.1 拉代码
@@ -86,10 +90,10 @@ bash scripts/run-v3.sh
 2. 等 `maim-postgres` 就绪
 3. 应用 `deploy/migrations/02-v3.sql`（v3 扩列/新表 + `messages_default` 分区）
 4. 应用 `scripts/seed-v3-demo.sql`（7 员工 / 2 项目组 / 群主 / 群公告 / 3 条初始消息；幂等）
-5. 后台起 im-core（`:8080`）与 agent-runtime / Adapter Host（`:50051`，`IM_CORE_URL=http://localhost:8080`）
+5. 后台起 im-core（`:8080`）、API Gateway（`:3000`）与 agent-runtime / Adapter Host（`:50051`，`IM_CORE_URL=http://localhost:8080`）
 6. 前台起前端（`:5173`）
 
-**打开 http://localhost:5173**（无登录页，默认 dev 用户 `11111111-1111-1111-1111-111111111111`，对应种子 user `dev / 你 · CEO`）。
+**打开 http://localhost:5173**，用种子账号 **`dev` / `dev123456`** 登录（未登录会停在登录页；所有 /api 与 /ws 请求经 Vite 代理到 API Gateway，带 JWT）。登录后是同一位种子用户 `dev / 你 · CEO`（UUID `11111111-1111-1111-1111-111111111111`）。
 
 ### 手动分步启动（脚本不顺手时）
 
@@ -98,8 +102,9 @@ docker compose -f deploy/docker-compose.dev.yml up -d postgres redis
 # 等 pg 就绪后：
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < deploy/migrations/02-v3.sql
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < scripts/seed-v3-demo.sql
-# 三个终端：
+# 四个终端：
 cd server/im-core && go run ./cmd/server/main.go
+cd server/api-gateway && go run ./cmd/server/main.go
 cd server/agent-runtime && IM_CORE_URL=http://localhost:8080 python -m agent_runtime.app
 cd client/web && npm run dev
 ```
@@ -114,7 +119,7 @@ cd client/web && npm run dev
 |---|---|---|
 | 1 | 打开 http://localhost:5173 | 左侧「绘本相册项目 / 快速研发小组」；主区 3 条种子消息；右上群主「辛西亚」；公告 3 份文档；上下文 18.4k；左下「实时连接中」 |
 | 2 | 输入 `@辛西亚 请用一句话同步一下当前项目进度` 回车 | 路由标签「@定向触发：辛西亚」；几秒后辛西亚用 DeepSeek 回复；**若回复里 @ 了盖茨，会自动触发盖茨接力回复**（这是真接力，不是脚本） |
-| 3 | 输入 `@ClaudeCode 只回复四个字：收到确认` | 路由指向 Claude Code；回复带 `真实 CLI` 徽章 + 工具卡 `claude -p · N turns · $x · 耗时`（需 `claude` CLI 已登录） |
+| 3 | 输入 `@ClaudeCode 只回复四个字：收到确认` | 路由指向 Claude Code；**先弹出审批卡片**（高风险操作需人类确认）：点「✅ 批准」后执行，回复带 `真实 CLI` 徽章 + 工具卡 `claude -p · N turns · $x · 耗时`；点「❌ 拒绝」则不执行 CLI，频道里回一条「操作未获人类批准」 |
 | 4 | 点右上「立即督促」 | 系统消息「📋 督促巡检 #N → 群主 辛西亚」+ 群主巡检回复（可能再接力 @ 别人）；「督促」开关 / 间隔（5 分钟等）可改 |
 | 5 | 不发 @，直接发 `大家同步一下当前项目进度` | 路由标签「未 @ → 群主兜底：辛西亚」，只有群主响应 |
 | 6 | 左侧切到「通讯录」→ 点任意卡片 | 弹出身份名片：安置平台 / 端点 / 工作目录 / 渠道 / 灵魂设定 / 角色文档；可「重新安置」「下线」 |
@@ -139,15 +144,17 @@ cd client/web && npm run dev
 
 | 组件 | 地址 | 备注 |
 |---|---|---|
-| 前端 | http://localhost:5173 | Vite dev；`/api` 代理到 im-core:8080，`/ws` 代理到 8080 |
-| im-core (Go) | http://localhost:8080 | v3 REST + `/ws` WebSocket；`/health` |
+| 前端 | http://localhost:5173 | Vite dev；`/api` 与 `/ws` 代理到 API Gateway:3000（JWT 鉴权） |
+| API Gateway (Go) | http://localhost:3000 | `/api/auth/login` 签发 JWT；其余 `/api/*` 与 `/ws` 校验后反代 im-core，并覆盖 `X-User-ID` |
+| im-core (Go) | http://localhost:8080 | v3 REST + `/ws` WebSocket；`/health`（仅本机开发直连，外部访问走 Gateway） |
 | Adapter Host (agent-runtime) | http://localhost:50051 | `GET /adapters`、`POST /adapters/{name}/{action}` |
 | PostgreSQL | localhost:5432 | 用户 `maim` / 库 `multiagent`（容器名 `maim-postgres`） |
 | Redis | localhost:6379 | 事件总线 `agent:*:events` / `channel:*:events`（容器名 `maim-redis`） |
 
-**v3 关键接口**（im-core，dev 直连无需 JWT，带 `X-User-ID`）：
+**v3 关键接口**（前端经 Gateway :3000 带 JWT；im-core :8080 为开发直连，带 `X-User-ID`）：
 
 ```
+POST   /api/auth/login              （Gateway；种子账号 dev / dev123456 → token）
 GET    /api/employees              POST /api/employees              GET/PATCH/DELETE /api/employees/{id}
 POST   /api/employees/{id}/redeploy
 GET    /api/channels?user_id=      POST /api/channels               GET /api/channels/{id}/members  POST …/members
@@ -158,6 +165,7 @@ POST   /api/conversations/{id}/context/{compress|archive|reset}
 GET    /api/conversations/{id}/archives     GET /api/archives/{id}
 GET    /api/templates?kind=model   GET/PUT /api/core-config         GET /api/core-config/versions
 POST   /api/messages/ingest        （Adapter Host 回传员工回复，带 meta.chain_id/depth）
+POST   /api/approvals/{approval_id}  {"approved":true|false,"comment":"…"} → Adapter Host POST /approvals/{id}
 ```
 
 **Reset 数据**（清空库重新初始化）：
@@ -199,8 +207,9 @@ server/agent-runtime/          # Python：Adapter Host
   src/adapters/base.py         # 适配器协议 + 注册表 + 信封/回复工具
   src/adapters/host.py         # AdapterHost：/adapters/* 路由、Redis 事件发布、回传 im-core ingest
   src/adapters/local_dev.py    # 本地调试适配器（DeepSeek；写 SOUL.md）
-  src/adapters/openclaw.py     # OpenClaw 适配器（HTTP 网关 / CLI 模式；未安装 → 503）
+  src/adapters/openclaw.py     # OpenClaw 适配器（openclaw agents add + agent --local；一员工一隔离 agent）
   src/adapters/claude_code.py  # Claude Code 工人适配器（claude -p CLI，真实执行）
+  src/adapters/hermes.py       # Hermes 适配器（hermes chat -q CLI，真实执行，默认需审批）
   src/adapters/docs.py         # 写 SOUL.md / 角色文档
   src/api/grpc_server.py       # 挂载 /adapters 路由（+ 旧 v2 接口保留）
   tests/test_adapters.py       # 26 个适配器单测
@@ -218,28 +227,32 @@ client/web/src/v3/             # 前端（React + Zustand，设计系统复用�
 ```bash
 # Go（im-core）
 cd server/im-core && go test ./internal/... -short -count=1 && go vet ./...
-# 预期：全部 ok（126 PASS）
+# 预期：全部 ok（133 PASS）
+
+# Go（api-gateway）
+cd server/api-gateway && go test ./... -count=1 && go vet ./...
+# 预期：全部 ok（1 PASS）
 
 # Python（agent-runtime）
 cd server/agent-runtime && python -m pytest tests/ -q
-# 预期：186 passed, 6 skipped
+# 预期：205 passed, 6 skipped
 
 # 前端
 cd client/web && npm test && npm run build
-# 预期：4 passed；build 通过
+# 预期：6 passed；build 通过
 ```
 
 ---
 
 ## 7. 已知限制 / 待办（v3.1）
 
-1. **OpenClaw 未联调**：装好 OpenClaw 后，核对 `adapters/openclaw.py` 的 HTTP 模式（`POST {base}/agent/think`，Bearer `OPENCLAW_API_KEY`，`OPENCLAW_BASE_URL`）与 provision 流程是否符合真实 OpenClaw 的接口
-2. **Hermes 没做 v3 适配器**：需要把 Hermes（Python `run_agent.AIAgent`）包一层常驻 wrapper 服务，再写 `adapters/hermes.py` 注册到 Adapter Host
-3. **审批往返未实现**：HIGH 风险操作目前在适配器侧直接执行；应发 `approval_needed` → 前端 ApprovalCard → 回传决定
-4. **鉴权是 dev 模式**：前端 vite 代理直连 im-core（`X-User-ID` 头），未走 API Gateway 的 JWT；正式环境需补
+1. **OpenClaw 已真连（v3.1）**：CLI 模式一员工一隔离 agent；LaunchAgent 服务 plist 仍指向旧 Node 22.22.2（未修，如需 `openclaw gateway` 服务可跑 `openclaw gateway install --force`）；适配器用 `--local` 不依赖 gateway 进程
+2. **Hermes 已真连（v3.1）**：一员工一 profile（`hermes profile create --clone` + `--profile` 调用）；每次回复为新 session，上下文靠信封 recent_messages 拼入 prompt；默认执行前需人类审批（`placement.config.require_approval=false` 或 `HERMES_REQUIRE_APPROVAL=0` 可关）
+3. **审批往返已实现（v3.1）**：审批状态保存在 Adapter Host 内存中（重启即失效为拒绝；前端刷新也会丢失待审批卡片，待补持久化/查询接口）；Claude Code / Hermes / OpenClaw 适配器默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
+4. **鉴权已接入（v3.1）**：前端 → Vite 代理 → API Gateway JWT；im-core :8080 仍为开发直连端口，仅应监听本机/内网
 5. **私聊（DM）没有创建入口**；未读数未实现
 6. **办公室「重启网关」「渠道配置」是占位提示**；定时任务是静态展示
-7. **种子员工的 SOUL.md 没生效**：seed 里 placement.workspace 为空、没走 provision；通过向导/API 新建的员工才有 SOUL.md 并生效（也可以对种子员工点一次「重新安置」来补）
+7. **种子员工 SOUL.md 仍不在磁盘**，但 local_dev 已改为在无 SOUL.md 时用信封携带的 `to_employee.soul` 兜底生效；通过向导/API 新建的员工仍会写出真实 SOUL.md
 8. **local_dev 无工具调用/技能**：只有对话人格 + 上下文（最近消息），不等同于 OpenClaw/Hermes 的完整员工
 
 ---

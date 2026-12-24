@@ -107,13 +107,24 @@ func TestEmployeeService_Redeploy_CallsProvisioner(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, prov.calls, 1)
 
-	// 重新安置 → 再次 provision + TouchPlacement
+	// 重新安置 → 再次 provision + 应用并持久化返回的安置信息
+	prov.res = map[string]any{
+		"endpoint": "localdev://employees/again", "workspace": "/ws/again",
+		"config": map[string]any{"profile": "v3abc"},
+	}
 	emp, err := svc.Redeploy(context.Background(), created.ID)
 	require.NoError(t, err)
 	assert.Len(t, prov.calls, 2)
 	assert.Equal(t, created.ID, prov.calls[1].spec["agent_id"])
 	assert.NotZero(t, store.touched[created.ID])
-	assert.NotNil(t, emp.Placement)
+	require.NotNil(t, emp.Placement)
+	assert.Equal(t, "localdev://employees/again", emp.Placement.Endpoint)
+	assert.Equal(t, "/ws/again", emp.Placement.Workspace)
+	assert.Equal(t, "v3abc", emp.Placement.Config["profile"])
+	// 已持久化（重新读取仍是新值）
+	stored, err := store.GetEmployee(context.Background(), created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "localdev://employees/again", stored.Placement.Endpoint)
 
 	// provision 失败 → Redeploy 返回错误
 	prov.err = ErrAdapterUnavailable

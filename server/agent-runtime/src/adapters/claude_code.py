@@ -117,6 +117,7 @@ class ClaudeCodeAdapter(AgentPlatformAdapter):
             "config": {
                 "max_turns": int(spec.get("max_turns") or DEFAULT_MAX_TURNS),
                 "permission_mode": spec.get("permission_mode") or DEFAULT_PERMISSION_MODE,
+                "require_approval": spec.get("require_approval", True),
                 "docs": written,
             },
         }
@@ -148,6 +149,30 @@ class ClaudeCodeAdapter(AgentPlatformAdapter):
             "--max-turns", str(max_turns),
             "--permission-mode", perm,
         ]
+
+        # HIGH 风险操作需人类审批（v3.1）：默认开启，可在 placement.config.require_approval=false 关闭
+        if self._approval_required(cfg):
+            approved = await self.ctx.approvals.request(
+                agent_id=agent_id,
+                agent_name=agent_name,
+                channel_id=channel_id,
+                tool_name="claude -p",
+                action_description=f"执行 Claude Code 任务：{(envelope_text(envelope) or '').strip()[:120]}",
+                risk_level="high",
+                tool_params={
+                    "prompt": prompt[:300],
+                    "workspace": workspace,
+                    "permission_mode": perm,
+                    "max_turns": max_turns,
+                },
+                timeout_s=cfg.get("approval_timeout_s"),
+            )
+            if not approved:
+                reply_text = "❌ 操作未获人类批准（已拒绝或超时），本次任务已取消。"
+                await self.ctx.event(agent_id, agent_name, "agent_done", {"channel_id": channel_id})
+                await self.ctx.reply(build_reply(envelope, agent_id, agent_name, reply_text))
+                return {"dispatched": False, "approved": False, "reply_text": reply_text}
+
         await self.ctx.event(
             agent_id, agent_name, "thinking",
             {"channel_id": channel_id, "connector": "claude_code_cli"},
@@ -190,6 +215,19 @@ class ClaudeCodeAdapter(AgentPlatformAdapter):
             tool_blocks=tool_blocks, real=True,
         ))
         return {"dispatched": True, "reply_text": text, "turns": turns, "cost_usd": cost}
+
+    @staticmethod
+    def _approval_required(cfg: dict[str, Any]) -> bool:
+        """是否在执行前请求人类审批（默认开启；placement.config 可覆盖，环境变量可全局关）。"""
+        raw = cfg.get("require_approval")
+        if raw is None:
+            env = (os.getenv("CLAUDE_CODE_REQUIRE_APPROVAL") or "").strip().lower()
+            if env in ("0", "false", "no", "off"):
+                return False
+            return True
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("1", "true", "yes", "on")
+        return bool(raw)
 
     @staticmethod
     def _build_prompt(envelope: dict[str, Any]) -> str:

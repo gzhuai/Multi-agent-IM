@@ -125,7 +125,9 @@ class LocalDevAdapter(AgentPlatformAdapter):
         envelope: dict[str, Any],
         text: str,
     ) -> str:
-        system_prompt = self._load_system_prompt(workspace, agent_name)
+        system_prompt = self._load_system_prompt(
+            workspace, agent_name, str((envelope.get("to_employee") or {}).get("soul") or ""),
+        )
         messages = envelope_history(envelope)
         if text and (not messages or messages[-1]["content"].split("] ", 1)[-1] != text):
             messages.append({"role": "user", "content": text})
@@ -175,7 +177,7 @@ class LocalDevAdapter(AgentPlatformAdapter):
         message = choices[0].get("message") or {}
         return str(message.get("content") or "").strip()
 
-    def _load_system_prompt(self, workspace: str, agent_name: str) -> str:
+    def _load_system_prompt(self, workspace: str, agent_name: str, soul: str = "") -> str:
         parts: list[str] = []
         soul_path = os.path.join(workspace, "SOUL.md")
         if os.path.isfile(soul_path):
@@ -184,6 +186,9 @@ class LocalDevAdapter(AgentPlatformAdapter):
                     parts.append(f.read())
             except OSError:
                 pass
+        if not parts and soul.strip():
+            # 种子员工没有走 provision（无 SOUL.md）时，用信封携带的灵魂设定兜底
+            parts.append(f"你是 {agent_name}。\n\n{soul.strip()}")
         if not parts:
             parts.append(f"你是 {agent_name}，一个在 Solo Brave（AI 版飞书）里工作的 AI 员工。")
         prompt = "\n\n".join(parts)[:MAX_SYSTEM_PROMPT_CHARS]

@@ -13,7 +13,7 @@ interface AuthState {
   setAuth: (token: string, userId: string, displayName: string) => void;
 }
 
-const API = "http://localhost:3000/api/auth";
+const API = "/api/auth";
 
 export const useAuthStore = create<AuthState>((set) => ({
   token: localStorage.getItem("token"),

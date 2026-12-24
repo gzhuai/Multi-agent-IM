@@ -1,5 +1,6 @@
 """Adapter Host 单元测试（P2）：协议 / 注册表 / local_dev / openclaw / claude_code 适配器 / Host。"""
 
+import asyncio
 import json
 import os
 
@@ -25,7 +26,8 @@ from adapters.claude_code import ClaudeCodeAdapter, parse_claude_cli_output
 from adapters.docs import build_soul_md, safe_doc_name, write_role_docs
 from adapters.host import AdapterHost
 from adapters.local_dev import LocalDevAdapter
-from adapters.openclaw import OpenClawAdapter
+from adapters.openclaw import OpenClawAdapter, parse_openclaw_agent_output
+from adapters.hermes import HermesAdapter, parse_hermes_cli_output
 
 
 # ── 测试工具 ──────────────────────────────────────────────────────────────────
@@ -289,12 +291,46 @@ async def test_local_dev_uses_deepseek_http(tmp_path):
     assert body["messages"][-1]["content"] == "来几条标题"
 
 
-# ── OpenClawAdapter ──────────────────────────────────────────────────────────
+# ── OpenClawAdapter（v3.1 联调）：本机 openclaw CLI 真实员工（一员工一隔离 agent）──
+
+def _oc_json(text="收到", session="oc-session-1", duration_ms=1234):
+    return json.dumps({
+        "payloads": [{"text": text, "mediaUrl": None}],
+        "meta": {
+            "durationMs": duration_ms,
+            "agentMeta": {
+                "sessionId": session,
+                "provider": "deepseek",
+                "model": "deepseek-v4-flash",
+            },
+        },
+    })
+
+
+def _fake_oc_runner(output=None, calls=None, stderr="", rc=0):
+    async def run(args, stdin_text, cwd):
+        if calls is not None:
+            calls.append({"args": list(args), "stdin": stdin_text, "cwd": cwd})
+        return rc, output if output is not None else _oc_json(), stderr
+    return run
+
+
+def test_parse_openclaw_agent_output():
+    out = parse_openclaw_agent_output(_oc_json("收到", "sess-9", 2222))
+    assert out["text"] == "收到"
+    assert out["session_id"] == "sess-9"
+    assert out["provider"] == "deepseek"
+    assert out["duration_ms"] == 2222
+    # 带 ANSI / 噪音前缀仍能解析
+    noisy = "\x1b[32m[info]\x1b[0m starting\n" + _oc_json("完成")
+    assert parse_openclaw_agent_output(noisy)["text"] == "完成"
+    assert parse_openclaw_agent_output("not json")["text"] == ""
+
 
 async def test_openclaw_unavailable(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENCLAW_BASE_URL", raising=False)
     ctx, _, _ = make_ctx(tmp_path)
-    adapter = OpenClawAdapter(ctx, which=lambda _name: None)
+    adapter = OpenClawAdapter(ctx, which=lambda _name: None, state_dir=str(tmp_path / "oc"))
     assert await adapter.health_check() is False
 
     with pytest.raises(AdapterUnavailableError):
@@ -304,75 +340,164 @@ async def test_openclaw_unavailable(tmp_path, monkeypatch):
         await adapter.send({"agent_id": "emp_x"}, make_envelope("hi", emp_id="emp_x"))
 
 
-async def test_openclaw_provision_cli_available(tmp_path, monkeypatch):
+async def test_openclaw_provision_creates_isolated_agent(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENCLAW_BASE_URL", raising=False)
-    ctx, _, _ = make_ctx(tmp_path)
-    adapter = OpenClawAdapter(ctx, which=lambda name: "/usr/bin/openclaw" if name == "openclaw" else None)
-    assert await adapter.health_check() is True
-
-    placement = await adapter.provision({"agent_id": "emp_abc12345", "name": "辛西亚", "role": "项目经理"})
-    assert placement["platform"] == "openclaw"
-    assert placement["endpoint"] == "openclaw://local/agent-emp_abc1"
-    assert placement["config"]["mode"] == "cli-local"
-    assert os.path.isfile(os.path.join(placement["workspace"], "SOUL.md"))
-
-    # CLI 已安装但无网关地址：send 报 unavailable（提示配置或回退 local_dev）
-    with pytest.raises(AdapterUnavailableError):
-        await adapter.send(placement, make_envelope("hi"))
-
-
-async def test_openclaw_send_http_gateway(tmp_path):
     calls = []
-
-    class FakeResp:
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {"text": "OpenClaw 网关回复"}
-
-    class FakeClient:
-        async def post(self, url, json=None, headers=None):
-            calls.append({"url": url, "json": json, "headers": headers})
-            return FakeResp()
-
-    ctx, events, replies = make_ctx(tmp_path)
-    adapter = OpenClawAdapter(ctx, http_client=FakeClient(), base_url="http://openclaw.local", api_key="oc-key")
+    ctx, _, _ = make_ctx(tmp_path)
+    oc_state = str(tmp_path / "openclaw_state")
+    adapter = OpenClawAdapter(
+        ctx, which=lambda _n: None, runner=_fake_oc_runner(calls=calls),
+        state_dir=oc_state, api_key="sk-test",
+    )
     assert await adapter.health_check() is True
+    ws = str(tmp_path / "ws_oc")
+    placement = await adapter.provision({
+        "agent_id": "emp_oc_1234", "name": "盖茨", "role": "技术负责人",
+        "soul": "技术洁癖：先给方案再给风险", "workspace": ws,
+    })
+    oc_id = placement["config"]["openclaw_agent_id"]
+    assert placement["platform"] == "openclaw"
+    assert oc_id == "v3empoc1234"
+    assert placement["endpoint"] == f"openclaw://local/agent-{oc_id}"
+    assert placement["config"]["require_approval"] is True
+    # 1) agents add
+    add_call = calls[0]
+    assert add_call["args"][:3] == ["openclaw", "agents", "add"]
+    assert add_call["args"][3] == oc_id
+    assert "--non-interactive" in add_call["args"]
+    assert add_call["args"][add_call["args"].index("--workspace") + 1] == ws
+    # 2) 为该 agent 写 auth profile（key 走 stdin，不出现在 argv）
+    auth_call = calls[1]
+    assert auth_call["args"][:3] == ["openclaw", "models", "--agent"]
+    assert auth_call["args"][3] == oc_id
+    assert auth_call["args"][4:6] == ["auth", "paste-api-key"]
+    assert auth_call["args"][auth_call["args"].index("--provider") + 1] == "deepseek"
+    assert auth_call["stdin"] == "sk-test"
+    assert "sk-test" not in " ".join(auth_call["args"])
+    # 隔离目录 + SOUL.md
+    assert os.path.isdir(os.path.join(oc_state, "agents", oc_id))
+    assert os.path.isdir(os.path.join(oc_state, "agents", oc_id, "agent"))
+    soul_text = open(os.path.join(ws, "SOUL.md"), encoding="utf-8").read()
+    assert "技术洁癖" in soul_text
 
-    placement = await adapter.provision({"agent_id": "emp_oc1", "name": "盖茨"})
-    assert placement["endpoint"] == "http://openclaw.local/agents/emp_oc1"
-    assert placement["config"]["mode"] == "http"
 
-    result = await adapter.send(placement, make_envelope("看一下技术方案", emp_id="emp_oc1", emp_name="盖茨"))
-    assert result["reply_text"] == "OpenClaw 网关回复"
-    assert len(calls) == 1
-    assert calls[0]["url"] == "http://openclaw.local/agent/think"
-    assert calls[0]["headers"]["Authorization"] == "Bearer oc-key"
-    assert calls[0]["json"]["text"] == "看一下技术方案"
-    assert replies[0]["content"] == "OpenClaw 网关回复"
-    assert replies[0]["sender_id"] == "emp_oc1"
+async def test_openclaw_two_agents_isolated_and_send(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCLAW_BASE_URL", raising=False)
+    calls = []
+    ctx, events, replies = make_ctx(tmp_path)
+    oc_state = str(tmp_path / "oc_state")
+
+    async def runner(args, stdin_text, cwd):
+        calls.append({"args": list(args), "stdin": stdin_text, "cwd": cwd})
+        if args[:2] == ["openclaw", "agent"]:
+            agent_id = args[args.index("--agent") + 1]
+            return 0, _oc_json(f"回复-{agent_id}", f"sess-{agent_id}"), ""
+        return 0, "{}", ""
+
+    adapter = OpenClawAdapter(ctx, which=lambda _n: None, runner=runner, state_dir=oc_state, api_key="sk-test")
+    p1 = await adapter.provision({"agent_id": "10000000-0000-4000-8000-000000000001", "name": "甲", "soul": "擅长甲"})
+    p2 = await adapter.provision({"agent_id": "10000000-0000-4000-8000-000000000002", "name": "乙", "soul": "擅长乙"})
+    id1, id2 = p1["config"]["openclaw_agent_id"], p2["config"]["openclaw_agent_id"]
+    assert id1 != id2
+    assert os.path.isdir(os.path.join(oc_state, "agents", id1))
+    assert os.path.isdir(os.path.join(oc_state, "agents", id2))
+
+    for pl, name in ((p1, "甲"), (p2, "乙")):
+        pl["config"]["require_approval"] = False
+        res = await adapter.send(pl, make_envelope("只回复两个字：收到", emp_id=pl["agent_id"], emp_name=name))
+        assert res["dispatched"] is True
+    assert replies[0]["content"] == f"回复-{id1}"
+    assert replies[1]["content"] == f"回复-{id2}"
+    assert replies[0]["meta"]["real"] is True
+    block = replies[0]["meta"]["tool_blocks"][0]
+    assert block["name"] == "openclaw agent"
+    assert f"sess-{id1}" in block["target"]
+    assert [e["event"] for e in events].count("thinking") == 2
+
+
+async def test_openclaw_send_success_args_and_prompt(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCLAW_BASE_URL", raising=False)
+    calls = []
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = OpenClawAdapter(
+        ctx, which=lambda _n: None, runner=_fake_oc_runner(calls=calls),
+        state_dir=str(tmp_path / "oc"), api_key="sk-test",
+    )
+    ws = str(tmp_path / "ws_oc")
+    placement = await adapter.provision({"agent_id": "emp_oc", "name": "盖茨", "workspace": ws})
+    placement["config"]["require_approval"] = False
+    calls.clear()
+
+    env = make_envelope("看一下技术方案", emp_id="emp_oc", emp_name="盖茨")
+    env["to_employee"]["soul"] = "技术洁癖"
+    result = await adapter.send(placement, env)
+
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "收到"
+    assert result["session_id"] == "oc-session-1"
+    call = calls[0]
+    args = call["args"]
+    assert args[:4] == ["openclaw", "agent", "--local", "--agent"]
+    assert args[4] == placement["config"]["openclaw_agent_id"]
+    assert args[args.index("--message") + 1] == result["prompt"] if "prompt" in result else True
+    prompt = args[args.index("--message") + 1]
+    assert "看一下技术方案" in prompt and "技术洁癖" in prompt and "来自 你" in prompt
+    assert "--json" in args
+    assert call["cwd"] == ws
+    reply = replies[0]
+    assert reply["content"] == "收到"
+    assert reply["sender_id"] == "emp_oc"
+    assert reply["meta"]["real"] is True
+    assert reply["meta"]["tool_blocks"][0]["name"] == "openclaw agent"
+    assert "oc-session-1" in reply["meta"]["tool_blocks"][0]["target"]
     assert [e["event"] for e in events] == ["thinking", "agent_done"]
 
 
-async def test_openclaw_gateway_error_maps_to_adapter_error(tmp_path):
-    class FakeClient:
-        async def post(self, url, json=None, headers=None):
-            raise RuntimeError("connection refused")
+async def test_openclaw_requires_approval_and_denied_skips_cli(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCLAW_BASE_URL", raising=False)
+    calls = []
+    ctx, events, replies = make_ctx(tmp_path)
+    host = AdapterHost(ctx, adapters={
+        "openclaw": OpenClawAdapter(
+            ctx, which=lambda _n: None, runner=_fake_oc_runner(calls=calls),
+            state_dir=str(tmp_path / "oc"), api_key="sk-test",
+        ),
+    })
+    status, placement = await host.handle_post("/adapters/openclaw/provision", {
+        "agent_id": "emp_oc", "name": "盖茨", "workspace": str(tmp_path / "ws_oc"),
+    })
+    assert status == 200
+    calls.clear()
+
+    send_task = asyncio.create_task(host.handle_post("/adapters/openclaw/send", {
+        "placement": placement,
+        "envelope": make_envelope("跑一下构建", emp_id="emp_oc", emp_name="盖茨"),
+    }))
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    assert calls == []
+    approval_id = next(e for e in events if e["event"] == "approval_needed")["payload"]["approval_id"]
+    assert await ctx.approvals.resolve(approval_id, False, comment="先别跑") is True
+    status, result = await asyncio.wait_for(send_task, 2)
+    assert status == 200
+    assert result["dispatched"] is False
+    assert calls == []
+    assert "拒绝" in replies[0]["content"]
+
+
+async def test_openclaw_runner_error(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCLAW_BASE_URL", raising=False)
+
+    async def bad_runner(args, stdin_text, cwd):
+        if args[:2] == ["openclaw", "agent"]:
+            raise OSError("openclaw not found")
+        return 0, "{}", ""
 
     ctx, _, _ = make_ctx(tmp_path)
-    adapter = OpenClawAdapter(ctx, http_client=FakeClient(), base_url="http://openclaw.local")
-    placement = await adapter.provision({"agent_id": "emp_oc2", "name": "X"})
+    adapter = OpenClawAdapter(ctx, runner=bad_runner, state_dir=str(tmp_path / "oc"), api_key="sk-test")
+    placement = await adapter.provision({"agent_id": "emp_oc", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
     with pytest.raises(AdapterError):
-        await adapter.send(placement, make_envelope("hi", emp_id="emp_oc2"))
-
-
-def test_openclaw_gateway_base_url_priority(tmp_path):
-    ctx, _, _ = make_ctx(tmp_path)
-    adapter = OpenClawAdapter(ctx, base_url="http://env-level", which=lambda _n: None)
-    assert adapter.gateway_base_url({"config": {"base_url": "http://placement-level/"}}) == "http://placement-level"
-    assert adapter.gateway_base_url({"config": {}}) == "http://env-level"
-    assert adapter.is_available() is True
+        await adapter.send(placement, make_envelope("hi", emp_id="emp_oc"))
 
 
 # ── ClaudeCodeAdapter ────────────────────────────────────────────────────────
@@ -425,6 +550,7 @@ async def test_claude_code_send_success(tmp_path):
 
     ws = str(tmp_path / "ws_cc")
     placement = await adapter.provision({"agent_id": "emp_cc", "name": "Claude Code", "workspace": ws})
+    placement["config"]["require_approval"] = False
     env = make_envelope("用一句话证明你是真实运行的 Claude Code", emp_id="emp_cc", emp_name="Claude Code",
                         chain={"id": "chain-cc", "depth": 0})
 
@@ -464,6 +590,7 @@ async def test_claude_code_send_error_result(tmp_path):
     ctx, _, replies = make_ctx(tmp_path)
     adapter = ClaudeCodeAdapter(ctx, runner=fake_runner)
     placement = await adapter.provision({"agent_id": "emp_cc", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
     with pytest.raises(AdapterError) as exc:
         await adapter.send(placement, make_envelope("hi", emp_id="emp_cc"))
     assert "rate limited" in str(exc.value)
@@ -477,6 +604,7 @@ async def test_claude_code_send_non_json_falls_back(tmp_path):
     ctx, _, replies = make_ctx(tmp_path)
     adapter = ClaudeCodeAdapter(ctx, runner=fake_runner)
     placement = await adapter.provision({"agent_id": "emp_cc", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
     result = await adapter.send(placement, make_envelope("hi", emp_id="emp_cc"))
     assert result["parsed"] is False
     assert replies[0]["content"] == "plain text output from claude"
@@ -490,6 +618,7 @@ async def test_claude_code_runner_exception(tmp_path):
     ctx, _, _ = make_ctx(tmp_path)
     adapter = ClaudeCodeAdapter(ctx, runner=bad_runner)
     placement = await adapter.provision({"agent_id": "emp_cc", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
     with pytest.raises(AdapterError):
         await adapter.send(placement, make_envelope("hi", emp_id="emp_cc"))
 
@@ -605,3 +734,394 @@ async def test_host_not_implemented_action_returns_501(tmp_path):
     status, data = await host.handle_post("/adapters/stub/provision", {"agent_id": "x"})
     assert status == 501
     assert "not implemented" in data["error"]
+
+
+# ── 审批往返（v3.1）：审批代理 / Claude Code 需人类批准 ─────────────────────────
+
+async def _wait_for(predicate, timeout=2.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
+async def test_approval_broker_grant_emits_events(tmp_path):
+    ctx, events, _ = make_ctx(tmp_path)
+
+    task = asyncio.create_task(
+        ctx.approvals.request(
+            agent_id="emp_cc", agent_name="Claude Code", channel_id="ch1",
+            tool_name="claude -p", action_description="改文件", risk_level="high",
+            tool_params={"prompt": "hi"}, timeout_s=5,
+        )
+    )
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    needed = next(e for e in events if e["event"] == "approval_needed")
+    approval_id = needed["payload"]["approval_id"]
+    assert needed["payload"]["channel_id"] == "ch1"
+    assert needed["payload"]["tool_name"] == "claude -p"
+    assert needed["payload"]["risk_level"] == "high"
+    assert needed["payload"]["tool_params"] == {"prompt": "hi"}
+
+    assert await ctx.approvals.resolve(approval_id, True, comment="批准", actor="u1") is True
+    assert await asyncio.wait_for(task, 1) is True
+    granted = [e for e in events if e["event"] == "approval_granted"]
+    assert len(granted) == 1
+    assert granted[0]["payload"]["approval_id"] == approval_id
+    assert granted[0]["payload"]["comment"] == "批准"
+    # 幂等：再次处理同一 id 返回 False
+    assert await ctx.approvals.resolve(approval_id, False) is False
+
+
+async def test_approval_broker_deny_and_timeout(tmp_path):
+    ctx, events, _ = make_ctx(tmp_path)
+
+    task = asyncio.create_task(
+        ctx.approvals.request(
+            agent_id="emp_cc", agent_name="Claude Code", channel_id="ch1",
+            tool_name="claude -p", action_description="改文件", timeout_s=5,
+        )
+    )
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    approval_id = next(e for e in events if e["event"] == "approval_needed")["payload"]["approval_id"]
+    assert await ctx.approvals.resolve(approval_id, False, comment="不行") is True
+    assert await asyncio.wait_for(task, 1) is False
+    denied = [e for e in events if e["event"] == "approval_denied"]
+    assert len(denied) == 1 and denied[0]["payload"]["approval_id"] == approval_id
+
+    # 超时自动拒绝
+    result = await ctx.approvals.request(
+        agent_id="emp_cc", agent_name="Claude Code", channel_id="ch1",
+        tool_name="claude -p", action_description="改文件", timeout_s=0.02,
+    )
+    assert result is False
+    assert any(e["event"] == "approval_timeout" for e in events)
+
+
+async def test_claude_code_requires_approval_by_default(tmp_path):
+    calls = []
+
+    async def fake_runner(args, prompt, cwd):
+        calls.append(prompt)
+        return 0, json.dumps({"result": "完成", "num_turns": 1, "is_error": False}), ""
+
+    ctx, events, replies = make_ctx(tmp_path)
+    host = AdapterHost(ctx, adapters={
+        "claude_code": ClaudeCodeAdapter(ctx, runner=fake_runner, which=lambda _n: None),
+    })
+    status, placement = await host.handle_post("/adapters/claude_code/provision", {
+        "agent_id": "emp_cc", "name": "Claude Code", "workspace": str(tmp_path / "ws"),
+    })
+    assert status == 200
+    assert placement["config"]["require_approval"] is True
+
+    env = make_envelope("改一下 README", emp_id="emp_cc", emp_name="Claude Code")
+    send_task = asyncio.create_task(host.handle_post("/adapters/claude_code/send", {
+        "placement": placement, "envelope": env,
+    }))
+
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    assert calls == []  # 未批准前不执行 CLI
+    approval_id = next(e for e in events if e["event"] == "approval_needed")["payload"]["approval_id"]
+
+    status, data = await host.handle_post(f"/approvals/{approval_id}", {"approved": True, "comment": "可以"})
+    assert status == 200 and data.get("resolved") is True
+
+    status, result = await asyncio.wait_for(send_task, 2)
+    assert status == 200 and result["dispatched"] is True
+    assert len(calls) == 1
+    assert replies[0]["content"] == "完成"
+    assert any(e["event"] == "approval_granted" for e in events)
+
+
+async def test_claude_code_approval_denied_skips_execution(tmp_path):
+    calls = []
+
+    async def fake_runner(args, prompt, cwd):
+        calls.append(prompt)
+        return 0, json.dumps({"result": "不应执行"}), ""
+
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = ClaudeCodeAdapter(ctx, runner=fake_runner, which=lambda _n: None)
+    placement = await adapter.provision({"agent_id": "emp_cc", "workspace": str(tmp_path / "ws")})
+    env = make_envelope("删除整个目录", emp_id="emp_cc", emp_name="Claude Code")
+
+    send_task = asyncio.create_task(adapter.send(placement, env))
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    approval_id = next(e for e in events if e["event"] == "approval_needed")["payload"]["approval_id"]
+
+    assert await ctx.approvals.resolve(approval_id, False, comment="太危险") is True
+    result = await asyncio.wait_for(send_task, 2)
+    assert result["dispatched"] is False
+    assert result["approved"] is False
+    assert calls == []
+    assert len(replies) == 1
+    assert "拒绝" in replies[0]["content"]
+    assert any(e["event"] == "approval_denied" for e in events)
+
+
+async def test_claude_code_can_disable_approval(tmp_path):
+    async def fake_runner(args, prompt, cwd):
+        return 0, json.dumps({"result": "直接完成", "num_turns": 1, "is_error": False}), ""
+
+    ctx, events, _ = make_ctx(tmp_path)
+    adapter = ClaudeCodeAdapter(ctx, runner=fake_runner, which=lambda _n: None)
+    placement = await adapter.provision({"agent_id": "emp_cc", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+
+    result = await adapter.send(placement, make_envelope("hi", emp_id="emp_cc"))
+    assert result["dispatched"] is True
+    assert not any(e["event"].startswith("approval_") for e in events)
+
+
+async def test_host_resolve_unknown_approval_returns_404(tmp_path):
+    ctx, _, _ = make_ctx(tmp_path)
+    host = AdapterHost(ctx, adapters={})
+    status, data = await host.handle_post("/approvals/nope-123", {"approved": True})
+    assert status == 404
+    assert "approval" in data["error"]
+
+
+async def test_local_dev_uses_soul_from_envelope_when_file_missing(tmp_path):
+    seen = {}
+
+    async def fake_llm(system_prompt, messages):
+        seen["sys"] = system_prompt
+        return "收到"
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = LocalDevAdapter(ctx, llm_fn=fake_llm)
+    env = make_envelope("hi", emp_id="emp_x", emp_name="辛西亚")
+    env["to_employee"]["soul"] = "铁腕但温柔的项目经理：先给结论"
+    await adapter.send({"agent_id": "emp_x"}, env)
+    assert "铁腕但温柔的项目经理" in seen["sys"]
+
+
+# ── HermesAdapter（v3.1 联调）：本机 hermes CLI 真实员工（一员工一 profile）─────
+
+def test_parse_hermes_cli_output():
+    raw = "  ⚠ tirith security scanner enabled but not available — command scanning will use pattern matching only\r\n收到\n"
+    out = parse_hermes_cli_output(raw, "\nsession_id: 20261224_164542_e122da\n")
+    assert out["text"] == "收到"
+    assert out["session_id"] == "20261224_164542_e122da"
+    assert parse_hermes_cli_output("\x1b[32m完成\x1b[0m")["text"] == "完成"
+    assert parse_hermes_cli_output("") == {"text": "", "session_id": ""}
+
+
+def test_hermes_registered():
+    assert "hermes" in ADAPTER_REGISTRY
+    assert get_adapter_class("hermes") is HermesAdapter
+
+
+def _fake_profile_runner(calls: list | None = None):
+    async def run(args, prompt, cwd):
+        if calls is not None:
+            calls.append(args)
+        return 0, "profile created", ""
+    return run
+
+
+async def test_hermes_unavailable(tmp_path):
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = HermesAdapter(ctx, which=lambda _n: None, hermes_home=str(tmp_path / "hh"))
+    assert await adapter.health_check() is False
+    with pytest.raises(AdapterUnavailableError):
+        await adapter.provision({"agent_id": "emp_h", "name": "赫尔墨斯", "workspace": str(tmp_path / "ws_h")})
+
+
+async def test_hermes_provision_creates_isolated_profile(tmp_path):
+    profile_calls = []
+    hh = str(tmp_path / "hermes_home")
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = HermesAdapter(
+        ctx, which=lambda _n: None, hermes_home=hh,
+        runner=_fake_profile_runner(), profile_runner=_fake_profile_runner(profile_calls),
+    )
+    ws = str(tmp_path / "ws_hermes")
+    placement = await adapter.provision({
+        "agent_id": "emp-h-001", "name": "赫尔墨斯", "workspace": ws,
+        "soul": "专家型设计师：先给结论再给理由",
+    })
+    assert placement["endpoint"] == "cli://local/hermes"
+    assert placement["platform"] == "hermes"
+    profile = placement["config"]["profile"]
+    assert profile == "emp0001"[:0] + "v3" + "emph001"
+    assert placement["config"]["require_approval"] is True
+    assert len(profile_calls) == 1
+    assert profile_calls[0][:3] == ["hermes", "profile", "create"]
+    assert profile in profile_calls[0]
+    assert "--clone" in profile_calls[0]
+    # profile 目录与 SOUL.md 写入真实 profile 目录
+    profile_dir = os.path.join(hh, "profiles", profile)
+    assert os.path.isdir(profile_dir)
+    soul_text = open(os.path.join(profile_dir, "SOUL.md"), encoding="utf-8").read()
+    assert "专家型设计师" in soul_text
+    # workspace 角色文档仍写出
+    assert os.path.isfile(os.path.join(ws, "SOUL.md"))
+
+
+async def test_hermes_two_employees_have_isolated_profiles(tmp_path):
+    profile_calls = []
+    hh = str(tmp_path / "hermes_home")
+    ctx, events, replies = make_ctx(tmp_path)
+    send_args = []
+
+    async def fake_runner(args, prompt, cwd):
+        send_args.append(args)
+        return 0, f"回复-{args[args.index('--profile') + 1]}", "\nsession_id: s-1\n"
+
+    adapter = HermesAdapter(
+        ctx, which=lambda _n: None, hermes_home=hh, runner=fake_runner,
+        profile_runner=_fake_profile_runner(profile_calls),
+    )
+    p1 = await adapter.provision({"agent_id": "10000000-0000-4000-8000-000000000001", "name": "甲", "soul": "擅长甲的领域"})
+    p2 = await adapter.provision({"agent_id": "10000000-0000-4000-8000-000000000002", "name": "乙", "soul": "擅长乙的领域"})
+    assert p1["config"]["profile"] != p2["config"]["profile"]
+    assert len(profile_calls) == 2
+    d1 = os.path.join(hh, "profiles", p1["config"]["profile"])
+    d2 = os.path.join(hh, "profiles", p2["config"]["profile"])
+    assert os.path.isdir(d1) and os.path.isdir(d2) and d1 != d2
+    assert "擅长甲的领域" in open(os.path.join(d1, "SOUL.md"), encoding="utf-8").read()
+    assert "擅长乙的领域" in open(os.path.join(d2, "SOUL.md"), encoding="utf-8").read()
+    assert "擅长甲的领域" not in open(os.path.join(d2, "SOUL.md"), encoding="utf-8").read()
+
+    for pl, name in ((p1, "甲"), (p2, "乙")):
+        pl["config"]["require_approval"] = False
+        await adapter.send(pl, make_envelope("hi", emp_id=pl["agent_id"], emp_name=name))
+    assert send_args[0][send_args[0].index("--profile") + 1] == p1["config"]["profile"]
+    assert send_args[1][send_args[1].index("--profile") + 1] == p2["config"]["profile"]
+    assert replies[0]["content"] == f"回复-{p1['config']['profile']}"
+    assert replies[1]["content"] == f"回复-{p2['config']['profile']}"
+
+
+async def test_hermes_provision_idempotent_when_profile_exists(tmp_path):
+    profile_calls = []
+    hh = str(tmp_path / "hermes_home")
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = HermesAdapter(
+        ctx, which=lambda _n: None, hermes_home=hh,
+        runner=_fake_profile_runner(), profile_runner=_fake_profile_runner(profile_calls),
+    )
+    spec = {"agent_id": "emp_h", "name": "赫尔墨斯", "soul": "设定一"}
+    p1 = await adapter.provision(spec)
+    p2 = await adapter.provision(dict(spec, soul="设定二"))
+    assert len(profile_calls) == 1, "profile 已存在时不重复创建"
+    assert p1["config"]["profile"] == p2["config"]["profile"]
+    soul_text = open(os.path.join(hh, "profiles", p1["config"]["profile"], "SOUL.md"), encoding="utf-8").read()
+    assert "设定二" in soul_text
+
+
+async def test_hermes_provision_profile_create_failure(tmp_path):
+    async def bad_profile(args, prompt, cwd):
+        return 1, "", "profile create failed"
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = HermesAdapter(
+        ctx, which=lambda _n: None, hermes_home=str(tmp_path / "hh"),
+        runner=_fake_profile_runner(), profile_runner=bad_profile,
+    )
+    with pytest.raises(AdapterError) as exc:
+        await adapter.provision({"agent_id": "emp_h", "name": "X"})
+    assert "profile" in str(exc.value).lower()
+
+
+async def test_hermes_provision_and_send_success(tmp_path):
+    captured = {}
+
+    async def fake_runner(args, prompt, cwd):
+        captured["args"] = args
+        captured["prompt"] = prompt
+        captured["cwd"] = cwd
+        return 0, (
+            "  ⚠ tirith security scanner enabled but not available — command scanning will use pattern matching only\r\n"
+            "收到，视觉规范已完成。\n"
+        ), "\nsession_id: 20261224_170000_abc123\n"
+
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = HermesAdapter(
+        ctx, which=lambda _n: None, runner=fake_runner,
+        profile_runner=_fake_profile_runner(), hermes_home=str(tmp_path / "hh"),
+    )
+    assert await adapter.health_check() is True  # 注入 runner 即视为可用
+    ws = str(tmp_path / "ws_hermes")
+    placement = await adapter.provision({"agent_id": "emp_h", "name": "赫尔墨斯", "workspace": ws})
+    placement["config"]["require_approval"] = False
+    profile = placement["config"]["profile"]
+
+    env = make_envelope("写一版视觉规范", emp_id="emp_h", emp_name="赫尔墨斯")
+    env["to_employee"]["soul"] = "专家型设计师：先给结论再给理由"
+    result = await adapter.send(placement, env)
+
+    assert result["dispatched"] is True
+    assert result["session_id"] == "20261224_170000_abc123"
+    args = captured["args"]
+    assert args[:2] == ["hermes", "--profile"]
+    assert args[2] == profile
+    assert args[3:5] == ["chat", "-q"]
+    assert args[args.index("-q") + 1] == captured["prompt"]
+    assert "-Q" in args
+    assert args[args.index("--max-turns") + 1] == "4"
+    assert "专家型设计师" in captured["prompt"]
+    assert "写一版视觉规范" in captured["prompt"]
+    assert "来自 你" in captured["prompt"]
+    assert captured["cwd"] == ws
+    reply = replies[0]
+    assert reply["content"] == "收到，视觉规范已完成。"
+    assert reply["sender_id"] == "emp_h"
+    assert reply["meta"]["real"] is True
+    block = reply["meta"]["tool_blocks"][0]
+    assert block["name"] == "hermes chat"
+    assert "20261224_170000_abc123" in block["target"]
+    assert [e["event"] for e in events] == ["thinking", "agent_done"]
+
+
+async def test_hermes_requires_approval_and_denied_skips_cli(tmp_path):
+    calls = []
+
+    async def fake_runner(args, prompt, cwd):
+        calls.append(args)
+        return 0, "不应执行", ""
+
+    ctx, events, replies = make_ctx(tmp_path)
+    host = AdapterHost(ctx, adapters={
+        "hermes": HermesAdapter(
+            ctx, which=lambda _n: None, runner=fake_runner,
+            profile_runner=_fake_profile_runner(), hermes_home=str(tmp_path / "hh"),
+        ),
+    })
+    status, placement = await host.handle_post("/adapters/hermes/provision", {
+        "agent_id": "emp_h", "name": "赫尔墨斯", "workspace": str(tmp_path / "ws_h"),
+    })
+    assert status == 200
+
+    send_task = asyncio.create_task(host.handle_post("/adapters/hermes/send", {
+        "placement": placement,
+        "envelope": make_envelope("跑一下测试", emp_id="emp_h", emp_name="赫尔墨斯"),
+    }))
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    assert calls == []
+    approval_id = next(e for e in events if e["event"] == "approval_needed")["payload"]["approval_id"]
+    assert await ctx.approvals.resolve(approval_id, False, comment="先别跑") is True
+
+    status, result = await asyncio.wait_for(send_task, 2)
+    assert status == 200
+    assert result["dispatched"] is False
+    assert calls == []
+    assert "拒绝" in replies[0]["content"]
+
+
+async def test_hermes_runner_error(tmp_path):
+    async def bad_runner(args, prompt, cwd):
+        raise OSError("hermes not found")
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = HermesAdapter(
+        ctx, runner=bad_runner, profile_runner=_fake_profile_runner(),
+        hermes_home=str(tmp_path / "hh"),
+    )
+    placement = await adapter.provision({"agent_id": "emp_h", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+    with pytest.raises(AdapterError):
+        await adapter.send(placement, make_envelope("hi", emp_id="emp_h"))

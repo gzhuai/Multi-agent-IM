@@ -30,6 +30,7 @@ type EmployeeStore interface {
 	GetEmployee(ctx context.Context, id string) (*domain.Employee, error)
 	CreateEmployee(ctx context.Context, emp *domain.Employee) error
 	UpdateEmployee(ctx context.Context, emp *domain.Employee) error
+	UpdatePlacement(ctx context.Context, agentID string, p *domain.Placement) error
 	TouchPlacement(ctx context.Context, agentID string, at time.Time) error
 	OfflineEmployee(ctx context.Context, agentID string) error
 }
@@ -324,8 +325,13 @@ func (s *EmployeeService) Redeploy(ctx context.Context, id string) (*domain.Empl
 		return nil, err
 	}
 	if s.provisioner != nil && emp.Placement != nil {
-		if _, err := s.provisioner.Provision(ctx, emp.Platform, provisionSpec(emp, emp.Placement)); err != nil {
+		res, err := s.provisioner.Provision(ctx, emp.Platform, provisionSpec(emp, emp.Placement))
+		if err != nil {
 			return nil, fmt.Errorf("provision %s: %w", emp.Platform, err)
+		}
+		applyProvisionResult(emp.Placement, res)
+		if err := s.store.UpdatePlacement(ctx, id, emp.Placement); err != nil {
+			return nil, err
 		}
 	}
 	if err := s.store.TouchPlacement(ctx, id, s.now()); err != nil {
