@@ -78,7 +78,14 @@ function Zone({ title, icon, desc, list, cls, activityOf, onOpenProfile }: ZoneP
 export function OfficeView({ onOpenConfig, onOpenModels, onOpenChannels, onOpenProfile }: Props) {
   const { employees, agentActivity, feed, channels, settingsByChannel, restartGateway } = useV3Store();
 
-  const stateOf = (emp: Employee): string => agentActivity[emp.id]?.state || "idle";
+  const backendState = (status?: string): string => {
+    const v = (status || "").toLowerCase();
+    if (v === "thinking" || v === "waiting") return "thinking";
+    if (v === "working") return "working";
+    if (v === "offline") return "offline";
+    return "idle";
+  };
+  const stateOf = (emp: Employee): string => agentActivity[emp.id]?.state || backendState(emp.status);
   const working = employees
     .filter((e) => ["thinking", "working"].includes(stateOf(e)))
     .sort((a, b) => (agentActivity[b.id]?.at || 0) - (agentActivity[a.id]?.at || 0));

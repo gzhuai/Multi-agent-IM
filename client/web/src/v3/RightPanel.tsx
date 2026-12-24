@@ -177,7 +177,7 @@ export function RightPanel({ onOpenProfile, onPreviewArchive }: Props) {
                       <div className="mi-role">{owner.role}</div>
                     </div>
                     <div className="mi-status">
-                      {STATUS_LABELS[agentActivity[owner.id]?.state || "idle"] || "空闲"}
+                      {STATUS_LABELS[agentActivity[owner.id]?.state || (owner.status || "idle").toLowerCase()] || "空闲"}
                     </div>
                   </div>
                   <div className="meter-hint">接收未 @ 的消息并兜底；可 @ 任何员工；督促巡检只唤醒群主。</div>
@@ -203,7 +203,7 @@ export function RightPanel({ onOpenProfile, onPreviewArchive }: Props) {
                   <div className="meter-hint">还没有员工成员。</div>
                 ) : (
                   memberCards.map((emp) => {
-                    const st = agentActivity[emp.id]?.state || "idle";
+                    const st = agentActivity[emp.id]?.state || (emp.status || "idle").toLowerCase();
                     return (
                       <div
                         key={emp.id}

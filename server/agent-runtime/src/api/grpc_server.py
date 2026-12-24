@@ -428,12 +428,18 @@ class AgentRuntimeServer:
         try:
             from adapters.host import AdapterHost
 
-            AgentAPIHandler.adapter_host = AdapterHost.from_env()
+            AgentAPIHandler.adapter_host = AdapterHost.from_env(db=db)
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("AdapterHost init failed (v3 adapter routes disabled): %s", exc)
             AgentAPIHandler.adapter_host = None
 
     async def start(self):
+        host = AgentAPIHandler.adapter_host
+        if host is not None:
+            try:
+                await host.expire_stale_approvals()
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("expire stale approvals on startup failed: %s", exc)
         self._server = ThreadingHTTPServer((self.host, self.port), AgentAPIHandler)
         logger.info(f"Agent Runtime API server on {self.host}:{self.port}")
         loop = asyncio.get_running_loop()

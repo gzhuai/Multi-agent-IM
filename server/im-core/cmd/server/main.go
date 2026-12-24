@@ -86,7 +86,11 @@ func main() {
 	}
 	// v3: Agent 事件桥（Redis events:agent → WebSocket agent_event）
 	if redisStore != nil {
-		eventBridge := service.NewEventBridge(redisStore, hub)
+		var statusUpdater service.AgentStatusUpdater
+		if pgStore != nil {
+			statusUpdater = pgStore
+		}
+		eventBridge := service.NewEventBridge(redisStore, hub, statusUpdater)
 		go eventBridge.Run(ctx)
 	}
 

@@ -58,14 +58,46 @@ type EventSink interface {
 }
 
 // EventBridge 订阅 Redis 事件并转发到 WebSocket。
-type EventBridge struct {
-	redis *repository.RedisStore
-	sink  EventSink
+// AgentStatusUpdater 把员工最新状态持久化到 DB（*repository.PostgresStore 实现）。
+type AgentStatusUpdater interface {
+	UpdateAgentStatus(ctx context.Context, agentID, status string) error
 }
 
-// NewEventBridge 构造事件桥。
-func NewEventBridge(redis *repository.RedisStore, sink EventSink) *EventBridge {
-	return &EventBridge{redis: redis, sink: sink}
+// EventToAgentStatus 把 agent_event 映射为员工状态（THINKING/WORKING/WAITING/IDLE）。
+func EventToAgentStatus(payload []byte) (agentID string, status string, ok bool) {
+	var ev struct {
+		AgentID string `json:"agent_id"`
+		Event   string `json:"event"`
+	}
+	if err := json.Unmarshal(payload, &ev); err != nil || strings.TrimSpace(ev.AgentID) == "" {
+		return "", "", false
+	}
+	switch ev.Event {
+	case "thinking":
+		return ev.AgentID, "THINKING", true
+	case "tool_executing", "tool_result", "agent_started":
+		return ev.AgentID, "WORKING", true
+	case "approval_needed":
+		return ev.AgentID, "WAITING", true
+	case "agent_done", "agent_error", "approval_denied", "approval_timeout":
+		return ev.AgentID, "IDLE", true
+	}
+	return "", "", false
+}
+
+type EventBridge struct {
+	redis  *repository.RedisStore
+	sink   EventSink
+	status AgentStatusUpdater
+}
+
+// NewEventBridge 构造事件桥。statusUpdater 可选：传入后把事件映射为员工状态并持久化。
+func NewEventBridge(redis *repository.RedisStore, sink EventSink, updaters ...AgentStatusUpdater) *EventBridge {
+	var u AgentStatusUpdater
+	if len(updaters) > 0 {
+		u = updaters[0]
+	}
+	return &EventBridge{redis: redis, sink: sink, status: u}
 }
 
 // Patterns 返回订阅的 Redis 模式。
@@ -124,6 +156,14 @@ func NormalizeAgentEvent(raw []byte, patternChannel string) (channelID string, p
 	return channelID, out, true
 }
 
+func (b *EventBridge) persistAgentStatus(agentID, status string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := b.status.UpdateAgentStatus(ctx, agentID, status); err != nil {
+		log.Printf("[events-bridge] update agent status %s=%s failed: %v", agentID, status, err)
+	}
+}
+
 // Run 启动订阅循环（阻塞；ctx 取消后返回）。Redis / sink 缺失时直接返回。
 func (b *EventBridge) Run(ctx context.Context) {
 	if b == nil || b.redis == nil || b.sink == nil {
@@ -155,6 +195,11 @@ func (b *EventBridge) Run(ctx context.Context) {
 				continue
 			}
 			b.sink.BroadcastEvent(channelID, payload)
+			if b.status != nil {
+				if agentID, status, ok := EventToAgentStatus(payload); ok {
+					go b.persistAgentStatus(agentID, status)
+				}
+			}
 		}
 	}
 }

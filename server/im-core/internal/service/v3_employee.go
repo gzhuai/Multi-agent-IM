@@ -105,7 +105,7 @@ type UpdateEmployeeRequest struct {
 
 func validPlatform(p string) bool {
 	switch p {
-	case domain.PlatformOpenClaw, domain.PlatformHermes, domain.PlatformClaudeCode, domain.PlatformLocalDev:
+	case domain.PlatformOpenClaw, domain.PlatformHermes, domain.PlatformClaudeCode, domain.PlatformCodex, domain.PlatformLocalDev:
 		return true
 	}
 	return false
@@ -117,6 +117,8 @@ func defaultAvatarEmoji(platform string) string {
 		return "🔮"
 	case domain.PlatformClaudeCode:
 		return "⚡"
+	case domain.PlatformCodex:
+		return "🧠"
 	case domain.PlatformLocalDev:
 		return "🧪"
 	default:
@@ -182,7 +184,7 @@ func (s *EmployeeService) Create(ctx context.Context, req CreateEmployeeRequest)
 		AvatarGrad:   req.AvatarGrad,
 		Tags:         req.Tags,
 		RoleDocs:     req.RoleDocs,
-		IsRealWorker: platform == domain.PlatformClaudeCode,
+		IsRealWorker: platform == domain.PlatformClaudeCode || platform == domain.PlatformCodex,
 		Status:       "IDLE",
 	}
 	if emp.AvatarEmoji == "" {
@@ -243,6 +245,8 @@ func buildPlacement(emp *domain.Employee, pr *PlacementRequest, at time.Time) *d
 	if endpoint == "" {
 		if emp.Platform == domain.PlatformClaudeCode {
 			endpoint = "cli://local/claude-code"
+		} else if emp.Platform == domain.PlatformCodex {
+			endpoint = "cli://local/codex"
 		} else {
 			short := emp.ID
 			if len(short) > 8 {

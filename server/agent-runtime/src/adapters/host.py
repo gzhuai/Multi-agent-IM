@@ -61,9 +61,16 @@ class AdapterHost:
     # ── 环境装配 ────────────────────────────────────────────────
 
     @classmethod
-    def from_env(cls) -> "AdapterHost":
+    def from_env(cls, db: Any | None = None) -> "AdapterHost":
         data_dir = os.getenv("ADAPTER_DATA_DIR") or os.path.join(os.getcwd(), "data", "adapters")
         ctx = AdapterContext(data_dir=data_dir)
+        if db is not None:
+            try:
+                from adapters.approval_store import ApprovalStore
+
+                ctx.approval_store = ApprovalStore(db)
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("ApprovalStore init failed (approval history disabled): %s", exc)
         host = cls(ctx)
         host._im_core_url = (os.getenv("IM_CORE_URL") or DEFAULT_IM_CORE_URL).rstrip("/")
         ctx.send_reply = host._post_reply
@@ -118,6 +125,20 @@ class AdapterHost:
                 "available": available,
             })
         return out
+
+    async def expire_stale_approvals(self) -> int:
+        """启动时把 DB 里遗留的 pending 审批标记为 timeout（对应协程已随进程退出）。"""
+        store = getattr(self.ctx, "approval_store", None)
+        if store is None:
+            return 0
+        try:
+            n = await store.expire_pending("Adapter Host 重启，未决审批自动失效")
+            if n:
+                logger.info("expired %d stale pending approvals on startup", n)
+            return int(n or 0)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("expire stale approvals failed: %s", exc)
+            return 0
 
     async def reload_adapters(self) -> list[dict[str, Any]]:
         """重载适配器：按注册表重新实例化（同一 AdapterContext / 审批代理保持）。"""

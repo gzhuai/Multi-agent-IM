@@ -28,6 +28,7 @@ from adapters.host import AdapterHost
 from adapters.local_dev import LocalDevAdapter
 from adapters.openclaw import OpenClawAdapter, parse_openclaw_agent_output
 from adapters.hermes import HermesAdapter, parse_hermes_cli_output
+from adapters.codex import CodexAdapter, parse_codex_exec_output
 
 
 # ── 测试工具 ──────────────────────────────────────────────────────────────────
@@ -1167,3 +1168,181 @@ async def test_host_ops_restart_reloads_adapters(tmp_path):
     assert {"local_dev", "claude_code", "hermes"} <= names
     # 重载后仍可正常列出
     assert {a["name"] for a in await host.list_adapters()} == names
+
+
+# ── CodexAdapter（v3.1）：本机 codex CLI 真实执行工人 ──────────────────────────
+
+def test_parse_codex_exec_output():
+    stdout = "\n".join([
+        json.dumps({"type": "thread.started", "thread_id": "th-1"}),
+        json.dumps({"type": "turn.started"}),
+        json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "reasoning", "text": "think"}}),
+        json.dumps({"type": "item.completed", "item": {"id": "i2", "type": "agent_message", "text": "收到"}}),
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}}),
+    ])
+    out = parse_codex_exec_output(stdout)
+    assert out["text"] == "收到"
+    assert out["thread_id"] == "th-1"
+    assert out["usage"]["output_tokens"] == 2
+    # --output-last-message 文件内容优先
+    out2 = parse_codex_exec_output(stdout, output_last_message="文件里的最终消息")
+    assert out2["text"] == "文件里的最终消息"
+    assert parse_codex_exec_output("") == {"text": "", "thread_id": "", "usage": {}}
+
+
+def test_codex_registered():
+    assert "codex" in ADAPTER_REGISTRY
+    assert get_adapter_class("codex") is CodexAdapter
+
+
+async def test_codex_unavailable(tmp_path):
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = CodexAdapter(ctx, which=lambda _n: None)
+    assert await adapter.health_check() is False
+    with pytest.raises(AdapterUnavailableError):
+        await adapter.provision({"agent_id": "emp_c", "name": "代码工人"})
+
+
+async def test_codex_provision_and_send_success(tmp_path):
+    captured = {}
+
+    async def fake_runner(args, stdin_text, cwd):
+        captured["args"] = list(args)
+        captured["stdin"] = stdin_text
+        captured["cwd"] = cwd
+        # 模拟 --output-last-message 写文件
+        path = args[args.index("--output-last-message") + 1]
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("收到，修复完成。")
+        return 0, json.dumps({"type": "thread.started", "thread_id": "th-abc"}) + "\n" + json.dumps({"type": "turn.completed"}), ""
+
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = CodexAdapter(ctx, which=lambda _n: None, runner=fake_runner)
+    assert await adapter.health_check() is True
+    ws = str(tmp_path / "ws_codex")
+    placement = await adapter.provision({
+        "agent_id": "emp_c", "name": "代码工人", "workspace": ws, "soul": "严谨的工程师",
+    })
+    assert placement["endpoint"] == "cli://local/codex"
+    assert placement["config"]["require_approval"] is True
+    assert placement["config"]["sandbox"] == "workspace-write"
+    assert os.path.isfile(os.path.join(ws, "SOUL.md"))
+    placement["config"]["require_approval"] = False
+
+    env = make_envelope("修一下 README", emp_id="emp_c", emp_name="代码工人")
+    env["to_employee"]["soul"] = "严谨的工程师"
+    result = await adapter.send(placement, env)
+
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "收到，修复完成。"
+    assert result["thread_id"] == "th-abc"
+    args = captured["args"]
+    assert args[:3] == ["codex", "exec", "--json"]
+    assert "--skip-git-repo-check" in args
+    assert args[args.index("--sandbox") + 1] == "workspace-write"
+    assert "--output-last-message" in args
+    assert args[args.index("-C") + 1] == ws
+    assert args[-1] == "-"
+    assert "修一下 README" in captured["stdin"]
+    assert "严谨的工程师" in captured["stdin"]
+    assert "来自 你" in captured["stdin"]
+    assert captured["cwd"] == ws
+    reply = replies[0]
+    assert reply["content"] == "收到，修复完成。"
+    assert reply["meta"]["real"] is True
+    assert reply["meta"]["tool_blocks"][0]["name"] == "codex exec"
+    assert "th-abc" in reply["meta"]["tool_blocks"][0]["target"]
+    assert [e["event"] for e in events] == ["thinking", "agent_done"]
+
+
+async def test_codex_requires_approval_and_denied_skips_cli(tmp_path):
+    calls = []
+
+    async def fake_runner(args, stdin_text, cwd):
+        calls.append(args)
+        return 0, "", ""
+
+    ctx, events, replies = make_ctx(tmp_path)
+    host = AdapterHost(ctx, adapters={
+        "codex": CodexAdapter(ctx, which=lambda _n: None, runner=fake_runner),
+    })
+    status, placement = await host.handle_post("/adapters/codex/provision", {
+        "agent_id": "emp_c", "name": "代码工人", "workspace": str(tmp_path / "ws_c"),
+    })
+    assert status == 200
+    send_task = asyncio.create_task(host.handle_post("/adapters/codex/send", {
+        "placement": placement,
+        "envelope": make_envelope("改文件", emp_id="emp_c", emp_name="代码工人"),
+    }))
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    assert calls == []
+    approval_id = next(e for e in events if e["event"] == "approval_needed")["payload"]["approval_id"]
+    assert await ctx.approvals.resolve(approval_id, False, comment="不批") is True
+    status, result = await asyncio.wait_for(send_task, 2)
+    assert status == 200 and result["dispatched"] is False
+    assert calls == []
+    assert "拒绝" in replies[0]["content"]
+
+
+async def test_codex_runner_error(tmp_path):
+    async def bad_runner(args, stdin_text, cwd):
+        raise OSError("codex not found")
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = CodexAdapter(ctx, runner=bad_runner)
+    placement = await adapter.provision({"agent_id": "emp_c", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+    with pytest.raises(AdapterError):
+        await adapter.send(placement, make_envelope("hi", emp_id="emp_c"))
+
+
+class _FakeApprovalStore:
+    def __init__(self):
+        self.saved = []
+        self.resolved = []
+        self.expired = []
+
+    async def save_pending(self, record):
+        self.saved.append(record)
+
+    async def resolve(self, approval_id, status, comment="", actor=""):
+        self.resolved.append((approval_id, status, comment, actor))
+
+    async def expire_pending(self, reason=""):
+        self.expired.append(reason)
+        return 0
+
+
+async def test_approval_broker_persists_save_resolve_timeout(tmp_path):
+    ctx, events, _ = make_ctx(tmp_path)
+    store = _FakeApprovalStore()
+    ctx.approval_store = store
+
+    task = asyncio.create_task(ctx.approvals.request(
+        agent_id="emp_cc", agent_name="Claude Code", channel_id="ch1",
+        tool_name="claude -p", action_description="改 README",
+        risk_level="high", tool_params={"prompt": "hi"}, timeout_s=5,
+    ))
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    assert len(store.saved) == 1
+    rec = store.saved[0]
+    assert rec["id"] == next(e for e in events if e["event"] == "approval_needed")["payload"]["approval_id"]
+    assert rec["channel_id"] == "ch1" and rec["tool_name"] == "claude -p"
+    assert rec["tool_params"] == {"prompt": "hi"}
+
+    await ctx.approvals.resolve(rec["id"], True, comment="可以", actor="u1")
+    await asyncio.wait_for(task, 1)
+    assert store.resolved[-1] == (rec["id"], "approved", "可以", "u1")
+
+    # 超时也写回 DB
+    res = await ctx.approvals.request(
+        agent_id="emp_cc", agent_name="Claude Code", channel_id="ch1",
+        tool_name="claude -p", action_description="x", timeout_s=0.02,
+    )
+    assert res is False
+    assert store.resolved[-1][1] == "timeout"
+
+    # host 启动时把遗留 pending 标记失效
+    host = AdapterHost(ctx, adapters={})
+    await host.expire_stale_approvals()
+    assert len(store.expired) == 1

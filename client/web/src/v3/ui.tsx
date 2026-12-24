@@ -47,10 +47,12 @@ export function fmtTokens(n: number): string {
 export const STATUS_LABELS: Record<string, string> = {
   THINKING: "思考中",
   WORKING: "工作中",
+  WAITING: "等待审批",
   IDLE: "空闲",
   OFFLINE: "离线",
   thinking: "思考中",
   working: "工作中",
+  waiting: "等待审批",
   conversation: "对话中",
   idle: "空闲",
   offline: "离线",

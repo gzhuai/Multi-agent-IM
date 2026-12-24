@@ -321,6 +321,8 @@ class AgentPlatformAdapter(Protocol):
 
 | 2026-12-24 | **P2 办公室占位收尾：重启网关 / 定时任务做实** | Adapter Host `POST /ops/restart`（`reload_adapters()` 按注册表重实例化适配器，保持 AdapterContext/审批代理）+ im-core `POST /api/ops/restart-gateway`（`OpsHandler` + `HTTPAdapterSender.RestartGateway`）；前端办公室「重启网关」按钮真实调用并 toast/feed；「定时任务」改为实时展示各项目组督促巡检（开/关、间隔、已巡检次数、上次时间）。真机验证：网关返回 `网关已重启（适配器已重载）`，4 个适配器仍可用。测试：Go im-core **140 PASS**、Python **207 passed, 6 skipped**、Web 10 passed |
 
+| 2026-12-24 | **P1/P2 收尾：Codex 适配器 + 审批 DB 持久化 + 成员状态持久化** | Codex：新增 `adapters/codex.py`（`codex exec --json --skip-git-repo-check --sandbox workspace-write --output-last-message <tmp> -`，解析 JSONL thread_id/usage + 文件最终消息；默认审批；前后端平台 `codex` 支持）。本机已装 Codex CLI 0.180.0，但 provider `api.ofox.ai` 网络不可达且 Codex 只支持 Responses API（DeepSeek 不支持），真机 E2E 待 provider 恢复。审批持久化：`04-approvals.sql` `approvals` 表 + `approval_store.py`（save_pending/resolve/expire_pending）；Adapter Host 重启时遗留 pending 自动标 timeout。成员状态持久化：事件桥 `EventToAgentStatus` 映射 THINKING/WORKING/WAITING/IDLE 写回 `agents.status`，前端刷新后兜底显示。真机验证：Hermes pending → DB status=pending / agents.status=WAITING → 拒绝 → DB denied / IDLE；kill + 重启 Adapter Host → 遗留 pending 自动 timeout。测试：Go im-core **141 PASS**、Python **214 passed, 6 skipped**、Web 10 passed |
+
 **联调后待办（v3.1）**：
 - [x] 审批往返（v3.1 完成，见上）
 - [x] 审批列表刷新恢复 + 私聊 + 未读数（v3.1 完成，见上）
@@ -328,6 +330,7 @@ class AgentPlatformAdapter(Protocol):
 - [x] 办公室重启网关 / 定时任务做实（v3.1 完成，见上）
 - [x] Hermes 适配器（v3.1 完成，见上；支持多员工）
 - [x] OpenClaw 真实联调（v3.1 完成，见上；支持多员工）
-- [ ] Codex 适配器
+- [x] Codex 适配器（v3.1 完成；真机 E2E 待 provider 恢复）
+- [x] 审批记录 DB 持久化 + 成员状态持久化（v3.1 完成）
 - [ ] 前端「新建项目组」联调确认（PATCH `/api/conversations/{id}` 设 owner/公告已就绪）；成员状态改用最近 agent_event 判断（当前 idle 逻辑够用）
 - [x] 开放接口 JWT 鉴权（v3.1 完成，见上；im-core :8080 仍为开发直连端口）

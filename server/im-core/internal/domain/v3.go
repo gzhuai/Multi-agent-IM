@@ -12,6 +12,7 @@ const (
 	PlatformOpenClaw   = "openclaw"
 	PlatformHermes     = "hermes"
 	PlatformClaudeCode = "claude_code"
+	PlatformCodex      = "codex"
 	PlatformLocalDev   = "local_dev" // OpenClaw 未安装时的本地调试适配器
 )
 

@@ -17,6 +17,7 @@
 | **Claude Code** 员工 | ✅ **真连上** | `claude_code` 适配器调本机 `claude` CLI（headless），真实执行、真实计费/turns |
 | **local_dev** 员工（本地替身） | ✅ 真实运行 | DeepSeek API 真实生成回复（**不是** OpenClaw/Hermes）；仅对话+人格，无工具 |
 | **OpenClaw（v3.1）** | ✅ **真连上（可多员工）** | `openclaw` 适配器（CLI 模式）：provision 调 `openclaw agents add <id> --non-interactive --workspace <dir>` 创建隔离 agent（独立 workspace/agentDir/sessions/auth，`~/.openclaw/agents/<id>`），并用 `openclaw models --agent <id> auth paste-api-key` 写该 agent 的 DeepSeek 鉴权；send 用 `openclaw agent --local --agent <id> --message <prompt> --json`；默认执行前需人类审批 |
+| **Codex（v3.1）** | 🟡 适配器已接入 / 真机 E2E 待 provider | `codex` 适配器调本机 `codex exec --json --skip-git-repo-check --sandbox workspace-write --output-last-message <tmp> -`，默认需审批；CLI 已安装（0.180.0，`~/.local/bin/codex`）；本机 provider `api.ofox.ai` 网络不可达且 Codex 只支持 Responses API，故真机回复待 provider 恢复后验证（单测覆盖解析/审批/拒绝） |
 | **Hermes（v3.1）** | ✅ **真连上（可多员工）** | `hermes` 适配器一员工一 profile：provision 调 `hermes profile create <name> --clone`（独立配置/记忆/session/skills/SOUL.md，`~/.hermes/profiles/<name>`），send 用 `hermes --profile <name> chat -q <prompt> -Q`；默认执行前需人类审批 |
 | Codex / Grok Bot / Antigravity / Trae / WorkBuddy / DeepSeek Harness | ❌ 未开始 | |
 
@@ -214,6 +215,8 @@ server/agent-runtime/          # Python：Adapter Host
   src/adapters/openclaw.py     # OpenClaw 适配器（openclaw agents add + agent --local；一员工一隔离 agent）
   src/adapters/claude_code.py  # Claude Code 工人适配器（claude -p CLI，真实执行）
   src/adapters/hermes.py       # Hermes 适配器（hermes chat -q CLI，真实执行，默认需审批）
+  src/adapters/codex.py        # Codex 适配器（codex exec --json，默认需审批）
+  src/adapters/approval_store.py # 审批记录 DB 持久化（approvals 表）
   src/adapters/docs.py         # 写 SOUL.md / 角色文档
   src/api/grpc_server.py       # 挂载 /adapters 路由（+ 旧 v2 接口保留）
   tests/test_adapters.py       # 26 个适配器单测
@@ -239,7 +242,7 @@ cd server/api-gateway && go test ./... -count=1 && go vet ./...
 
 # Python（agent-runtime）
 cd server/agent-runtime && python -m pytest tests/ -q
-# 预期：207 passed, 6 skipped
+# 预期：214 passed, 6 skipped
 
 # 前端
 cd client/web && npm test && npm run build
@@ -252,12 +255,14 @@ cd client/web && npm test && npm run build
 
 1. **OpenClaw 已真连（v3.1）**：CLI 模式一员工一隔离 agent；LaunchAgent 服务 plist 仍指向旧 Node 22.22.2（未修，如需 `openclaw gateway` 服务可跑 `openclaw gateway install --force`）；适配器用 `--local` 不依赖 gateway 进程
 2. **Hermes 已真连（v3.1）**：一员工一 profile（`hermes profile create --clone` + `--profile` 调用）；每次回复为新 session，上下文靠信封 recent_messages 拼入 prompt；默认执行前需人类审批（`placement.config.require_approval=false` 或 `HERMES_REQUIRE_APPROVAL=0` 可关）
-3. **审批往返已实现（v3.1）**：审批状态保存在 Adapter Host 内存中（重启即失效为拒绝）；已支持 `GET /api/approvals`（前端刷新后恢复待审批卡片），但尚未落 DB 持久化；Claude Code / Hermes / OpenClaw 适配器默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
+3. **审批往返已实现（v3.1）**：内存 pending futures 仍是实时决策来源；每次审批（pending→approved/denied/timeout）持久化到 PostgreSQL `approvals` 表（`04-approvals.sql` + `adapters/approval_store.py`）；Adapter Host 重启时遗留 pending 自动标记 timeout；`GET /api/approvals` 刷新恢复卡片；Claude Code / Hermes / OpenClaw / Codex 默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
 4. **鉴权已接入（v3.1）**：前端 → Vite 代理 → API Gateway JWT；im-core :8080 仍为开发直连端口，仅应监听本机/内网
 5. **私聊 + 未读数已实现（v3.1）**：左侧「发起私聊」→ `POST /api/channels/direct`（幂等），私聊无需 @ 直连对方员工；`GET /api/channels` 返回 `unread_count` 与 `last_message` / `last_message_sender_*` / `last_message_at`，进入频道 / 新消息到达自动 `POST /api/channels/{id}/read`；侧栏所有频道都显示最新消息预览
 6. **办公室运维已做实（v3.1）**：「重启网关」→ `POST /api/ops/restart-gateway`（Adapter Host 适配器重载）；「渠道配置」→ 真实渠道模板弹窗；「定时任务」→ 实时展示各项目组督促巡检开关/间隔/已巡检次数/上次时间
 7. **种子员工 SOUL.md 仍不在磁盘**，但 local_dev 已改为在无 SOUL.md 时用信封携带的 `to_employee.soul` 兜底生效；通过向导/API 新建的员工仍会写出真实 SOUL.md
 8. **local_dev 无工具调用/技能**：只有对话人格 + 上下文（最近消息），不等同于 OpenClaw/Hermes 的完整员工
+
+9. **成员状态持久化（v3.1）**：事件桥把 `thinking/tool_executing/approval_needed/agent_done` 映射为 `THINKING/WORKING/WAITING/IDLE` 写回 `agents.status`；前端刷新后以员工状态兜底显示（实时仍优先 agent_event）。
 
 ---
 

@@ -107,3 +107,25 @@ func TestEventDeduper_SuppressesDuplicateWithinWindow(t *testing.T) {
 	assert.True(t, d.Allow([]byte(`{"type":"agent_event","agent_id":"emp_h","event":"agent_done","ts":1797948896}`), now.Add(1*time.Second)))
 	assert.True(t, d.Allow(payload, now.Add(3*time.Second)), "超过窗口后允许（防内存无限增长）")
 }
+
+func TestEventToAgentStatus(t *testing.T) {
+	cases := map[string]string{
+		"thinking":        "THINKING",
+		"tool_executing":  "WORKING",
+		"tool_result":     "WORKING",
+		"agent_started":   "WORKING",
+		"approval_needed": "WAITING",
+		"agent_done":      "IDLE",
+		"agent_error":     "IDLE",
+	}
+	for ev, want := range cases {
+		agentID, status, ok := EventToAgentStatus([]byte(`{"type":"agent_event","agent_id":"emp_1","event":"` + ev + `"}`))
+		assert.True(t, ok, ev)
+		assert.Equal(t, "emp_1", agentID)
+		assert.Equal(t, want, status, ev)
+	}
+	_, _, ok := EventToAgentStatus([]byte(`{"type":"agent_event","agent_id":"emp_1","event":"unknown_event"}`))
+	assert.False(t, ok)
+	_, _, ok = EventToAgentStatus([]byte(`{"type":"agent_event","event":"thinking"}`))
+	assert.False(t, ok, "缺少 agent_id 时忽略")
+}

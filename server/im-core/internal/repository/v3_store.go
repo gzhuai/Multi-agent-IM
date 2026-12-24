@@ -230,6 +230,20 @@ func (s *PostgresStore) UpdateEmployee(ctx context.Context, e *domain.Employee) 
 	return nil
 }
 
+// UpdateAgentStatus 持久化员工实时状态（由事件桥根据 agent_event 更新）。
+func (s *PostgresStore) UpdateAgentStatus(ctx context.Context, agentID, status string) error {
+	if !s.available() {
+		return errNoDB()
+	}
+	_, err := s.pool.Exec(ctx,
+		`UPDATE agents SET status = $2, updated_at = NOW() WHERE id = $1::uuid`,
+		agentID, status)
+	if err != nil {
+		return fmt.Errorf("update agent status: %w", err)
+	}
+	return nil
+}
+
 // UpdatePlacement 持久化 provision 返回的最新安置信息（端点 / 工作区 / 渠道 / 配置）。
 func (s *PostgresStore) UpdatePlacement(ctx context.Context, agentID string, p *domain.Placement) error {
 	if !s.available() {

@@ -225,6 +225,7 @@ const PLATFORM_CARDS: Array<{ key: string; color: string; grad: string; desc: st
   { key: "hermes", color: "#8B5CF6", grad: "linear-gradient(135deg,#7C3AED,#E040FB)", desc: "专家型 AI 员工 · 本机 hermes CLI（真实执行，需审批）" },
   { key: "local_dev", color: "#2E6BFF", grad: "linear-gradient(135deg,#2E6BFF,#6D5CFF)", desc: "本地调试实例 · DeepSeek 驱动，OpenClaw 未装时先用它" },
   { key: "claude_code", color: "#00C2A8", grad: "linear-gradient(135deg,#00C896,#0EA5E9)", desc: "真实执行工人 · 本机 claude CLI" },
+  { key: "codex", color: "#10A37F", grad: "linear-gradient(135deg,#10A37F,#0EA5E9)", desc: "代码执行工人 · 本机 codex CLI（需审批）" },
 ];
 
 const TEAMS = ["设计团队", "产品", "技术", "市场", "项目管理", "总经办"];
@@ -286,7 +287,7 @@ export function WizardModal({
         placement: {
           channels: channelList,
           model_template_id: modelTpl || undefined,
-          workspace: platform === "claude_code" || platform === "hermes" || platform === "openclaw" ? workspace.trim() || undefined : undefined,
+          workspace: ["claude_code", "hermes", "openclaw", "codex"].includes(platform) ? workspace.trim() || undefined : undefined,
         },
         channel_id: channelId || undefined,
       });
@@ -476,10 +477,10 @@ export function WizardModal({
                 ))}
               </select>
             </div>
-            {platform === "claude_code" || platform === "hermes" || platform === "openclaw" ? (
+            {["claude_code", "hermes", "openclaw", "codex"].includes(platform) ? (
               <div className="field">
                 <label>
-                  工作目录 <span className="hint">{platform === "hermes" ? "Hermes" : platform === "openclaw" ? "OpenClaw" : "Claude Code"} 将在这里真实执行（可留空用默认）</span>
+                  工作目录 <span className="hint">{platform === "hermes" ? "Hermes" : platform === "openclaw" ? "OpenClaw" : platform === "codex" ? "Codex" : "Claude Code"} 将在这里真实执行（可留空用默认）</span>
                 </label>
                 <input
                   className="input"

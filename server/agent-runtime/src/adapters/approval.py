@@ -68,6 +68,19 @@ class ApprovalBroker:
         }
         self._pending[approval_id] = fut
         self._meta[approval_id] = meta
+        await self._persist_save({
+            "id": approval_id,
+            "channel_id": channel_id,
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "tool_name": tool_name,
+            "action_description": action_description,
+            "risk_level": risk_level,
+            "tool_params": meta["tool_params"],
+            "timeout_seconds": int(timeout),
+            "created_at": created_at,
+            "expires_at": expires_at,
+        })
 
         await self.ctx.event(
             agent_id,
@@ -92,6 +105,7 @@ class ApprovalBroker:
         except asyncio.TimeoutError:
             if self._pending.pop(approval_id, None) is fut:
                 self._meta.pop(approval_id, None)
+                await self._persist_resolve(approval_id, "timeout", f"审批超时（{int(timeout)}s）自动拒绝", "")
                 await self.ctx.event(
                     agent_id,
                     agent_name,
@@ -127,6 +141,9 @@ class ApprovalBroker:
         if fut is None or meta is None or fut.done():
             return False
         fut.set_result(bool(approved))
+        await self._persist_resolve(
+            approval_id, "approved" if approved else "denied", comment, actor,
+        )
         event_name = "approval_granted" if approved else "approval_denied"
         await self.ctx.event(
             meta["agent_id"],
@@ -169,6 +186,27 @@ class ApprovalBroker:
             })
         out.sort(key=lambda x: x.get("created_at", 0))
         return out
+
+    def _store(self):
+        return getattr(self.ctx, "approval_store", None)
+
+    async def _persist_save(self, record: dict[str, Any]) -> None:
+        store = self._store()
+        if store is None:
+            return
+        try:
+            await store.save_pending(record)
+        except Exception as exc:  # pragma: no cover - DB 不可用不阻断审批
+            logger.warning("persist approval pending failed: %s", exc)
+
+    async def _persist_resolve(self, approval_id: str, status: str, comment: str, actor: str) -> None:
+        store = self._store()
+        if store is None:
+            return
+        try:
+            await store.resolve(approval_id, status, comment, actor)
+        except Exception as exc:  # pragma: no cover
+            logger.warning("persist approval resolve failed: %s", exc)
 
     def _resolve_timeout(self, timeout_s: float | None) -> float:
         for val in (timeout_s, self.timeout_s, getattr(self.ctx, "approval_timeout_s", None)):
