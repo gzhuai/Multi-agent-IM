@@ -76,7 +76,7 @@ function Zone({ title, icon, desc, list, cls, activityOf, onOpenProfile }: ZoneP
 }
 
 export function OfficeView({ onOpenConfig, onOpenModels, onOpenChannels, onOpenProfile }: Props) {
-  const { employees, agentActivity, feed, showToast } = useV3Store();
+  const { employees, agentActivity, feed, channels, settingsByChannel, restartGateway } = useV3Store();
 
   const stateOf = (emp: Employee): string => agentActivity[emp.id]?.state || "idle";
   const working = employees
@@ -117,7 +117,7 @@ export function OfficeView({ onOpenConfig, onOpenModels, onOpenChannels, onOpenP
               <button className="btn btn-soft" onClick={onOpenConfig}>
                 <Icon name="edit" /> 编辑核心配置
               </button>
-              <button className="btn btn-primary" onClick={() => showToast("重启网关待接入 Adapter Host")}>
+              <button className="btn btn-primary" onClick={() => void restartGateway()}>
                 <Icon name="reset" /> 重启网关
               </button>
             </div>
@@ -180,7 +180,7 @@ export function OfficeView({ onOpenConfig, onOpenModels, onOpenChannels, onOpenP
                   <Icon name="cpu" /> 运维控制
                 </div>
                 <div className="ops-grid">
-                  <button className="ops-btn" onClick={() => showToast("重启网关待接入 Adapter Host")}>
+                  <button className="ops-btn" onClick={() => void restartGateway()}>
                     <Icon name="reset" /> 重启网关
                   </button>
                   <button className="ops-btn" onClick={onOpenConfig}>
@@ -199,16 +199,27 @@ export function OfficeView({ onOpenConfig, onOpenModels, onOpenChannels, onOpenP
               </div>
               <div className="card">
                 <div className="card-title">
-                  <Icon name="clock" /> 定时任务
+                  <Icon name="clock" /> 定时任务 · 督促巡检
                 </div>
+                {channels.filter((c) => settingsByChannel[c.id]?.nudge_enabled).length === 0 ? (
+                  <div className="meter-hint">暂无项目组开启督促巡检（在频道右上角开启督促开关）。</div>
+                ) : (
+                  channels
+                    .filter((c) => settingsByChannel[c.id]?.nudge_enabled)
+                    .map((c) => {
+                      const st = settingsByChannel[c.id];
+                      const iv = st?.nudge_interval ?? 30;
+                      return (
+                        <div key={c.id} className="cron-item">
+                          <span className="cron-time">每 {iv < 60 ? `${iv}秒` : `${iv / 60}分钟`}</span>
+                          {c.name} · 只唤醒群主（已巡检 {st?.nudge_checks ?? 0} 次
+                          {st?.nudge_last_run ? ` · 上次 ${fmtTime(st.nudge_last_run)}` : ""}）
+                        </div>
+                      );
+                    })
+                )}
                 <div className="cron-item">
-                  <span className="cron-time">每日 09:00</span>日报检查
-                </div>
-                <div className="cron-item">
-                  <span className="cron-time">每日 20:00</span>项目归档提醒
-                </div>
-                <div className="cron-item">
-                  <span className="cron-time">每 1s</span>督促巡检定时器（im-core）
+                  <span className="cron-time">每 1s</span>im-core 督促定时器 tick
                 </div>
               </div>
             </div>

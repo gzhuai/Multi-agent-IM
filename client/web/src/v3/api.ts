@@ -138,6 +138,10 @@ export const api = {
     versions: () =>
       get<{ versions: CoreConfigVersion[] }>("/api/core-config/versions").then((r) => r.versions ?? []),
   },
+  ops: {
+    restartGateway: () =>
+      post<{ ok: boolean; message?: string }>("/api/ops/restart-gateway", {}),
+  },
   approvals: {
     list: (channelId?: string) =>
       get<{ approvals: ApprovalRequest[] }>(

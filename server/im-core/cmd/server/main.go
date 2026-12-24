@@ -106,6 +106,7 @@ func main() {
 	conversationV3Handler := handler.NewConversationV3Handler(conversationV3Svc, nudgeScheduler)
 	configHandler := handler.NewConfigHandler(configSvc)
 	approvalHandler := handler.NewApprovalHandler(adapterSender)
+	opsHandler := handler.NewOpsHandler(adapterSender)
 
 	// Routes
 	mux := http.NewServeMux()
@@ -141,6 +142,7 @@ func main() {
 	mux.HandleFunc("/api/core-config/", configHandler.ServeCoreConfig)
 	mux.HandleFunc("/api/approvals", approvalHandler.ServeHTTP)
 	mux.HandleFunc("/api/approvals/", approvalHandler.ServeHTTP)
+	mux.HandleFunc("/api/ops/restart-gateway", opsHandler.ServeHTTP)
 
 	server := &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),

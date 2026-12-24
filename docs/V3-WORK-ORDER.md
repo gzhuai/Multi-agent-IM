@@ -319,10 +319,13 @@ class AgentPlatformAdapter(Protocol):
 
 | 2026-12-24 | **P2 收尾：频道列表最新消息预览 + 渠道配置弹窗** | `GET /api/channels` 增加 `last_message / last_message_sender_type / last_message_sender_id / last_message_at`（LATERAL 取最新非系统消息，按最新消息时间排序）；前端 `channelPreview` 统一预览逻辑（已加载消息优先、否则用列表字段）；龙虾办公室「渠道配置」由占位提示改为真实弹窗（展示 `config_templates kind=channel` 模板 + 各渠道员工数）。测试：Web **10 passed**；Go 137 PASS；Python 206 passed,6 skipped |
 
+| 2026-12-24 | **P2 办公室占位收尾：重启网关 / 定时任务做实** | Adapter Host `POST /ops/restart`（`reload_adapters()` 按注册表重实例化适配器，保持 AdapterContext/审批代理）+ im-core `POST /api/ops/restart-gateway`（`OpsHandler` + `HTTPAdapterSender.RestartGateway`）；前端办公室「重启网关」按钮真实调用并 toast/feed；「定时任务」改为实时展示各项目组督促巡检（开/关、间隔、已巡检次数、上次时间）。真机验证：网关返回 `网关已重启（适配器已重载）`，4 个适配器仍可用。测试：Go im-core **140 PASS**、Python **207 passed, 6 skipped**、Web 10 passed |
+
 **联调后待办（v3.1）**：
 - [x] 审批往返（v3.1 完成，见上）
 - [x] 审批列表刷新恢复 + 私聊 + 未读数（v3.1 完成，见上）
 - [x] 频道列表最新消息预览 + 渠道配置弹窗（v3.1 完成，见上）
+- [x] 办公室重启网关 / 定时任务做实（v3.1 完成，见上）
 - [x] Hermes 适配器（v3.1 完成，见上；支持多员工）
 - [x] OpenClaw 真实联调（v3.1 完成，见上；支持多员工）
 - [ ] Codex 适配器

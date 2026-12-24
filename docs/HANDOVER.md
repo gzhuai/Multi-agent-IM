@@ -169,6 +169,7 @@ POST   /api/channels/direct        {"agent_id":"…"} → 获取/创建私聊频
 POST   /api/channels/{id}/read     标记当前用户在该频道已读（GET /api/channels 返回 unread_count）
 GET    /api/approvals?channel_id=  当前挂起审批列表（前端刷新后恢复审批卡片）
 POST   /api/approvals/{approval_id}  {"approved":true|false,"comment":"…"} → Adapter Host POST /approvals/{id}
+POST   /api/ops/restart-gateway     重载 Adapter Host 适配器（办公室「重启网关」）
 ```
 
 **Reset 数据**（清空库重新初始化）：
@@ -238,7 +239,7 @@ cd server/api-gateway && go test ./... -count=1 && go vet ./...
 
 # Python（agent-runtime）
 cd server/agent-runtime && python -m pytest tests/ -q
-# 预期：206 passed, 6 skipped
+# 预期：207 passed, 6 skipped
 
 # 前端
 cd client/web && npm test && npm run build
@@ -254,7 +255,7 @@ cd client/web && npm test && npm run build
 3. **审批往返已实现（v3.1）**：审批状态保存在 Adapter Host 内存中（重启即失效为拒绝）；已支持 `GET /api/approvals`（前端刷新后恢复待审批卡片），但尚未落 DB 持久化；Claude Code / Hermes / OpenClaw 适配器默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
 4. **鉴权已接入（v3.1）**：前端 → Vite 代理 → API Gateway JWT；im-core :8080 仍为开发直连端口，仅应监听本机/内网
 5. **私聊 + 未读数已实现（v3.1）**：左侧「发起私聊」→ `POST /api/channels/direct`（幂等），私聊无需 @ 直连对方员工；`GET /api/channels` 返回 `unread_count` 与 `last_message` / `last_message_sender_*` / `last_message_at`，进入频道 / 新消息到达自动 `POST /api/channels/{id}/read`；侧栏所有频道都显示最新消息预览
-6. **办公室「重启网关」「渠道配置」是占位提示**；定时任务是静态展示
+6. **办公室运维已做实（v3.1）**：「重启网关」→ `POST /api/ops/restart-gateway`（Adapter Host 适配器重载）；「渠道配置」→ 真实渠道模板弹窗；「定时任务」→ 实时展示各项目组督促巡检开关/间隔/已巡检次数/上次时间
 7. **种子员工 SOUL.md 仍不在磁盘**，但 local_dev 已改为在无 SOUL.md 时用信封携带的 `to_employee.soul` 兜底生效；通过向导/API 新建的员工仍会写出真实 SOUL.md
 8. **local_dev 无工具调用/技能**：只有对话人格 + 上下文（最近消息），不等同于 OpenClaw/Hermes 的完整员工
 

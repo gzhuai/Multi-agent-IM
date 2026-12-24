@@ -1155,3 +1155,15 @@ async def test_host_list_approvals_reflects_pending(tmp_path):
     await ctx.approvals.resolve(item["approval_id"], True)
     await asyncio.wait_for(task, 1)
     assert await host.list_approvals() == []
+
+
+async def test_host_ops_restart_reloads_adapters(tmp_path):
+    ctx, _, _ = make_ctx(tmp_path)
+    host = AdapterHost(ctx, adapters={})
+    status, data = await host.handle_post("/ops/restart", {})
+    assert status == 200
+    assert data["ok"] is True
+    names = {a["name"] for a in data["adapters"]}
+    assert {"local_dev", "claude_code", "hermes"} <= names
+    # 重载后仍可正常列出
+    assert {a["name"] for a in await host.list_adapters()} == names

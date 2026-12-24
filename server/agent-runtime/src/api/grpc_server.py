@@ -136,7 +136,7 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         body = self._read_body()
 
-        if path.startswith("/adapters/") or path.startswith("/approvals/"):
+        if path.startswith("/adapters/") or path.startswith("/approvals/") or path.startswith("/ops/"):
             self._handle_adapter_post(body)
             return
 

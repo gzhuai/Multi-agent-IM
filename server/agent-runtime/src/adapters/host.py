@@ -119,6 +119,17 @@ class AdapterHost:
             })
         return out
 
+    async def reload_adapters(self) -> list[dict[str, Any]]:
+        """重载适配器：按注册表重新实例化（同一 AdapterContext / 审批代理保持）。"""
+        fresh: dict[str, AgentPlatformAdapter] = {}
+        for name, cls in ADAPTER_REGISTRY.items():
+            try:
+                fresh[name] = cls(self.ctx)
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.warning("failed to reload adapter %s: %s", name, exc)
+        self._adapters = fresh
+        return await self.list_adapters()
+
     async def list_approvals(self) -> list[dict[str, Any]]:
         """当前挂起的审批请求（Adapter Host 内存态；重启后未决审批失效）。"""
         try:
@@ -139,6 +150,11 @@ class AdapterHost:
         """处理 POST /adapters/{name}/{action} 与 POST /approvals/{id}，返回 (status_code, payload)。"""
         parts = [p for p in (path or "").split("/") if p]
         body = body if isinstance(body, dict) else {}
+
+        # 运维：POST /ops/restart → 重载适配器
+        if len(parts) >= 2 and parts[0] == "ops" and parts[1] == "restart":
+            adapters = await self.reload_adapters()
+            return 200, {"ok": True, "op": "restart", "adapters": adapters}
 
         # 审批回传：POST /approvals/{approval_id} {approved, comment?, actor?}
         if len(parts) == 2 and parts[0] == "approvals":

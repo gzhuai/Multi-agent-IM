@@ -69,6 +69,7 @@ interface V3Store {
   nudgeNow: (channelId: string) => Promise<void>;
   contextOp: (channelId: string, op: "compress" | "archive" | "reset") => Promise<void>;
   resolveApproval: (channelId: string, approvalId: string, approved: boolean, comment?: string) => Promise<void>;
+  restartGateway: () => Promise<void>;
 }
 
 let localIdSeq = 0;
@@ -472,6 +473,16 @@ export const useV3Store = create<V3Store>((set, get) => ({
       await get().refreshChannelData(channelId);
     } catch (e) {
       get().showToast(`操作失败：${errText(e)}`);
+    }
+  },
+
+  restartGateway: async () => {
+    try {
+      const res = await api.ops.restartGateway();
+      get().showToast(res.message || "网关已重启");
+      get().pushFeed("网关已重启（适配器已重载）", "ok");
+    } catch (e) {
+      get().showToast(`重启失败：${errText(e)}`);
     }
   },
 
