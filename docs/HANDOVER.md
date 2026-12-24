@@ -253,7 +253,7 @@ cd client/web && npm test && npm run build
 
 ## 7. 已知限制 / 待办（v3.1）
 
-1. **OpenClaw 已真连（v3.1）**：CLI 模式一员工一隔离 agent；LaunchAgent 服务 plist 仍指向旧 Node 22.22.2（未修，如需 `openclaw gateway` 服务可跑 `openclaw gateway install --force`）；适配器用 `--local` 不依赖 gateway 进程
+1. **OpenClaw 已真连（v3.1）**：CLI 模式一员工一隔离 agent；LaunchAgent 服务已修复（2026-12-24 跑过 `openclaw gateway install --force`，现指向 Node 22.23.4-6，gateway 运行中 pid 13025 / 127.0.0.1:18789）；适配器用 `--local` 不依赖 gateway 进程
 2. **Hermes 已真连（v3.1）**：一员工一 profile（`hermes profile create --clone` + `--profile` 调用）；每次回复为新 session，上下文靠信封 recent_messages 拼入 prompt；默认执行前需人类审批（`placement.config.require_approval=false` 或 `HERMES_REQUIRE_APPROVAL=0` 可关）
 3. **审批往返已实现（v3.1）**：内存 pending futures 仍是实时决策来源；每次审批（pending→approved/denied/timeout）持久化到 PostgreSQL `approvals` 表（`04-approvals.sql` + `adapters/approval_store.py`）；Adapter Host 重启时遗留 pending 自动标记 timeout；`GET /api/approvals` 刷新恢复卡片；Claude Code / Hermes / OpenClaw / Codex 默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
 4. **鉴权已接入（v3.1）**：前端 → Vite 代理 → API Gateway JWT；im-core :8080 仍为开发直连端口，仅应监听本机/内网
