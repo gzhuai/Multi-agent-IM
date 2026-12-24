@@ -37,6 +37,7 @@ type Channel struct {
 	IsAgentChannel bool      `json:"is_agent_channel"`
 	CreatedBy      string    `json:"created_by"`
 	CreatedAt      time.Time `json:"created_at"`
+	UnreadCount    int       `json:"unread_count,omitempty"`
 }
 
 // ChannelMember represents a member of a channel.

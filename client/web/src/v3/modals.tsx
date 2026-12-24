@@ -979,3 +979,69 @@ export function ArchivePreviewModal({ archive, onClose }: { archive: Archive; on
     </Overlay>
   );
 }
+
+// ── 发起私聊 ─────────────────────────────────────────────────────────────────
+
+export function DirectCreateModal({ onClose }: { onClose: () => void }) {
+  const store = useV3Store();
+  const [busyId, setBusyId] = useState("");
+
+  const start = async (emp: Employee) => {
+    if (busyId) return;
+    setBusyId(emp.id);
+    try {
+      const res = await api.channels.createDirect(emp.id);
+      await store.refreshChannels();
+      await store.selectChannel(res.id);
+      store.showToast(`已打开与 ${emp.name} 的私聊`);
+      onClose();
+    } catch (e) {
+      store.showToast(`发起私聊失败：${errText(e)}`);
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  return (
+    <Overlay onClose={onClose}>
+      <ModalHead icon="chat" title="发起私聊" sub="选择一位 AI 员工，一对一直接对话（私聊无需 @ 即触发对方）" onClose={onClose} />
+      <div className="modal-body">
+        <div className="doc-checks">
+          {store.employees.map((e) => (
+            <div
+              key={e.id}
+              className="doc-check"
+              style={{ cursor: "pointer", opacity: busyId && busyId !== e.id ? 0.5 : 1 }}
+              onClick={() => void start(e)}
+            >
+              <span
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 8,
+                  display: "grid",
+                  placeItems: "center",
+                  background: avatarGrad(e),
+                  flex: "none",
+                }}
+              >
+                {avatarEmoji(e)}
+              </span>
+              <span className="dc-name">{e.name}</span>
+              <span className="dc-desc">{busyId === e.id ? "创建中…" : e.role || e.platform}</span>
+            </div>
+          ))}
+          {store.employees.length === 0 ? (
+            <div className="hint">还没有员工，请先到通讯录新建员工。</div>
+          ) : null}
+        </div>
+      </div>
+      <div className="modal-foot">
+        <div className="grow" />
+        <button className="btn btn-soft" onClick={onClose}>
+          取消
+        </button>
+      </div>
+    </Overlay>
+  );
+}

@@ -1173,3 +1173,20 @@ h1, h2, h3, h4, p { margin: 0; }
 .approval-btn.approve { background: var(--grad-teal); }
 .approval-btn.deny { background: var(--grad-sun); }
 .approval-btn:disabled { opacity: 0.55; cursor: default; }
+
+/* unread badge */
+.ci-unread {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--coral);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}

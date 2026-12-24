@@ -220,9 +220,15 @@ func (s *MessageService) ListChannels(ctx context.Context, userID string) ([]dom
 		return nil, fmt.Errorf("database not available")
 	}
 	rows, err := s.db.Pool().Query(ctx,
-		`SELECT c.id, c.organization_id, c.name, c.type, c.is_agent_channel, c.created_by, c.created_at
+		`SELECT c.id, c.organization_id, c.name, c.type, c.is_agent_channel, c.created_by, c.created_at,
+		        (SELECT COUNT(*) FROM messages m
+		          WHERE m.channel_id = c.id
+		            AND m.sender_type <> 'system'
+		            AND m.sender_id <> $1::uuid
+		            AND m.created_at > COALESCE(cr.last_read_at, c.created_at))::int AS unread_count
 		 FROM channels c
 		 INNER JOIN channel_members cm ON cm.channel_id = c.id
+		 LEFT JOIN channel_reads cr ON cr.channel_id = c.id AND cr.user_id = $1::uuid
 		 WHERE cm.member_id = $1
 		 ORDER BY c.created_at DESC`,
 		userID,
@@ -236,12 +242,81 @@ func (s *MessageService) ListChannels(ctx context.Context, userID string) ([]dom
 	for rows.Next() {
 		var ch domain.Channel
 		if err := rows.Scan(&ch.ID, &ch.OrganizationID, &ch.Name, &ch.Type,
-			&ch.IsAgentChannel, &ch.CreatedBy, &ch.CreatedAt); err != nil {
+			&ch.IsAgentChannel, &ch.CreatedBy, &ch.CreatedAt, &ch.UnreadCount); err != nil {
 			return nil, fmt.Errorf("scan channel: %w", err)
 		}
 		channels = append(channels, ch)
 	}
 	return channels, nil
+}
+
+// GetOrCreateDirectWithAgent 获取/创建「人类用户 ↔ AI 员工」的私聊频道（幂等）。
+func (s *MessageService) GetOrCreateDirectWithAgent(ctx context.Context, orgID, userID, agentID string) (string, error) {
+	if s.db == nil {
+		return "", fmt.Errorf("database not available")
+	}
+	if len(userID) != 36 || len(agentID) != 36 {
+		return "", fmt.Errorf("invalid user or agent id")
+	}
+	var channelID string
+	err := s.db.Pool().QueryRow(ctx, `
+		SELECT c.id FROM channels c
+		JOIN channel_members u ON u.channel_id = c.id AND u.member_id = $1::uuid AND u.member_type = 'user'
+		JOIN channel_members a ON a.channel_id = c.id AND a.member_id = $2::uuid AND a.member_type = 'agent'
+		WHERE c.type = 'direct' AND c.organization_id = $3::uuid
+		ORDER BY c.created_at LIMIT 1`,
+		userID, agentID, orgID,
+	).Scan(&channelID)
+	if err == nil {
+		return channelID, nil
+	}
+
+	var agentName string
+	if err := s.db.Pool().QueryRow(ctx, `SELECT name FROM agents WHERE id = $1::uuid`, agentID).Scan(&agentName); err != nil {
+		return "", fmt.Errorf("agent not found: %w", err)
+	}
+	name := agentName
+	if name == "" {
+		name = "私聊"
+	}
+	if err := s.db.Pool().QueryRow(ctx, `
+		INSERT INTO channels (organization_id, name, type, is_agent_channel, created_by)
+		VALUES ($1::uuid, $2, 'direct', true, $3::uuid)
+		RETURNING id`,
+		orgID, name, userID,
+	).Scan(&channelID); err != nil {
+		return "", fmt.Errorf("create direct channel: %w", err)
+	}
+	_, _ = s.db.Pool().Exec(ctx,
+		`INSERT INTO channel_members (channel_id, member_id, member_type, role)
+		 VALUES ($1::uuid, $2::uuid, 'user', 'admin') ON CONFLICT DO NOTHING`,
+		channelID, userID)
+	_, _ = s.db.Pool().Exec(ctx,
+		`INSERT INTO channel_members (channel_id, member_id, member_type, role)
+		 VALUES ($1::uuid, $2::uuid, 'agent', 'member') ON CONFLICT DO NOTHING`,
+		channelID, agentID)
+	_, _ = s.db.Pool().Exec(ctx,
+		`INSERT INTO channel_reads (channel_id, user_id, last_read_at)
+		 VALUES ($1::uuid, $2::uuid, NOW())
+		 ON CONFLICT (channel_id, user_id) DO UPDATE SET last_read_at = NOW()`,
+		channelID, userID)
+	return channelID, nil
+}
+
+// MarkChannelRead 把该用户在某频道的已读时间更新为当前时间。
+func (s *MessageService) MarkChannelRead(ctx context.Context, channelID, userID string) error {
+	if s.db == nil {
+		return fmt.Errorf("database not available")
+	}
+	_, err := s.db.Pool().Exec(ctx, `
+		INSERT INTO channel_reads (channel_id, user_id, last_read_at)
+		VALUES ($1::uuid, $2::uuid, NOW())
+		ON CONFLICT (channel_id, user_id) DO UPDATE SET last_read_at = NOW()`,
+		channelID, userID)
+	if err != nil {
+		return fmt.Errorf("mark channel read: %w", err)
+	}
+	return nil
 }
 
 // GetChannelAgents returns agent IDs that are members of a channel.

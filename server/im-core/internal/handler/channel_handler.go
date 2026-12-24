@@ -36,6 +36,21 @@ func (h *ChannelHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// POST /api/channels/direct → 获取/创建与某员工的私聊
+	if r.Method == http.MethodPost && path == "/direct" {
+		h.CreateDirect(w, r)
+		return
+	}
+
+	// POST /api/channels/{id}/read → 标记已读
+	if strings.HasSuffix(path, "/read") {
+		channelID := strings.Trim(strings.TrimSuffix(path, "/read"), "/")
+		if r.Method == http.MethodPost {
+			h.MarkRead(w, r, channelID)
+			return
+		}
+	}
+
 	// POST /api/channels/pause?channel_id=xxx
 	if r.Method == http.MethodPost && path == "/pause" {
 		channelID := r.URL.Query().Get("channel_id")
@@ -220,4 +235,65 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(data)
+}
+
+type createDirectRequest struct {
+	AgentID string `json:"agent_id"`
+	OrgID   string `json:"organization_id"`
+}
+
+// CreateDirect handles POST /api/channels/direct：获取/创建与指定员工的私聊。
+func (h *ChannelHandler) CreateDirect(w http.ResponseWriter, r *http.Request) {
+	var req createDirectRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	req.AgentID = strings.TrimSpace(req.AgentID)
+	if req.AgentID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "agent_id is required"})
+		return
+	}
+	userID := r.Header.Get("X-User-ID")
+	if userID == "" {
+		userID = r.URL.Query().Get("user_id")
+	}
+	if userID == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "user_id required"})
+		return
+	}
+	orgID := req.OrgID
+	if orgID == "" {
+		orgID = "2b711d7c-29b1-429c-b61d-e93ddaa46e41"
+	}
+	channelID, err := h.msgService.GetOrCreateDirectWithAgent(r.Context(), orgID, userID, req.AgentID)
+	if err != nil {
+		if strings.Contains(err.Error(), "agent not found") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"id":   channelID,
+		"type": "direct",
+	})
+}
+
+// MarkRead handles POST /api/channels/{id}/read：把当前用户在该频道的未读清零。
+func (h *ChannelHandler) MarkRead(w http.ResponseWriter, r *http.Request, channelID string) {
+	userID := r.Header.Get("X-User-ID")
+	if userID == "" {
+		userID = r.URL.Query().Get("user_id")
+	}
+	if userID == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "user_id required"})
+		return
+	}
+	if err := h.msgService.MarkChannelRead(r.Context(), channelID, userID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 }

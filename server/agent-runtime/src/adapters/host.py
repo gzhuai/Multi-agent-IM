@@ -119,6 +119,14 @@ class AdapterHost:
             })
         return out
 
+    async def list_approvals(self) -> list[dict[str, Any]]:
+        """当前挂起的审批请求（Adapter Host 内存态；重启后未决审批失效）。"""
+        try:
+            return list(self.ctx.approvals.list_pending())
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("list approvals failed: %s", exc)
+            return []
+
     def get_adapter(self, name: str) -> AgentPlatformAdapter | None:
         return self._adapters.get(name)
 

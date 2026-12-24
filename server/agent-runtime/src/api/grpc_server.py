@@ -78,6 +78,10 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
             self._handle_adapters_list()
             return
 
+        if path == "/approvals":
+            self._handle_approvals_list()
+            return
+
         if path == "/health":
             self._json(200, {"status": "ok", "service": "agent-runtime"})
 
@@ -341,6 +345,13 @@ class AgentAPIHandler(BaseHTTPRequestHandler):
             self._json(503, {"error": "adapter host not initialized"})
             return
         self._json(200, {"adapters": self._run_adapter(host.list_adapters())})
+
+    def _handle_approvals_list(self):
+        host = AgentAPIHandler.adapter_host
+        if host is None:
+            self._json(503, {"error": "adapter host not initialized"})
+            return
+        self._json(200, {"approvals": self._run_adapter(host.list_approvals())})
 
     def _handle_adapter_post(self, body: dict):
         host = AgentAPIHandler.adapter_host

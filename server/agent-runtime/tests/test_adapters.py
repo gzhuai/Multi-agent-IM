@@ -1125,3 +1125,33 @@ async def test_hermes_runner_error(tmp_path):
     placement["config"]["require_approval"] = False
     with pytest.raises(AdapterError):
         await adapter.send(placement, make_envelope("hi", emp_id="emp_h"))
+
+
+async def test_host_list_approvals_reflects_pending(tmp_path):
+    ctx, events, _ = make_ctx(tmp_path)
+    host = AdapterHost(ctx, adapters={})
+    assert await host.list_approvals() == []
+
+    task = asyncio.create_task(ctx.approvals.request(
+        agent_id="emp_cc", agent_name="Claude Code", channel_id="ch1",
+        tool_name="claude -p", action_description="改 README",
+        risk_level="high", tool_params={"prompt": "hi"}, timeout_s=5,
+    ))
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    needed = next(e for e in events if e["event"] == "approval_needed")["payload"]
+    assert needed.get("created_at", 0) > 0
+    assert needed.get("expires_at", 0) > needed["created_at"]
+
+    pending = await host.list_approvals()
+    assert len(pending) == 1
+    item = pending[0]
+    assert item["approval_id"] == needed["approval_id"]
+    assert item["channel_id"] == "ch1"
+    assert item["agent_name"] == "Claude Code"
+    assert item["tool_name"] == "claude -p"
+    assert item["tool_params"] == {"prompt": "hi"}
+    assert item["timeout_seconds"] == 5
+
+    await ctx.approvals.resolve(item["approval_id"], True)
+    await asyncio.wait_for(task, 1)
+    assert await host.list_approvals() == []

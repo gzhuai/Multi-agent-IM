@@ -43,6 +43,7 @@ export interface Channel {
   is_agent_channel?: boolean;
   created_by?: string;
   created_at?: string;
+  unread_count?: number;
 }
 
 export interface ChannelMember {
@@ -160,6 +161,8 @@ export interface ApprovalRequest {
   risk_level?: string;
   tool_params?: Record<string, unknown>;
   timeout_seconds?: number;
+  created_at?: number;
+  expires_at?: number;
   received_at?: number;
 }
 

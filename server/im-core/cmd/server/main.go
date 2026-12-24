@@ -139,6 +139,7 @@ func main() {
 	mux.HandleFunc("/api/templates", configHandler.ServeTemplates)
 	mux.HandleFunc("/api/core-config", configHandler.ServeCoreConfig)
 	mux.HandleFunc("/api/core-config/", configHandler.ServeCoreConfig)
+	mux.HandleFunc("/api/approvals", approvalHandler.ServeHTTP)
 	mux.HandleFunc("/api/approvals/", approvalHandler.ServeHTTP)
 
 	server := &http.Server{

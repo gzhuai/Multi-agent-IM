@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -49,6 +50,8 @@ class ApprovalBroker:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[bool] = loop.create_future()
         timeout = self._resolve_timeout(timeout_s)
+        created_at = int(time.time() * 1000)
+        expires_at = created_at + int(timeout * 1000)
         meta = {
             "agent_id": agent_id,
             "agent_name": agent_name,
@@ -56,6 +59,11 @@ class ApprovalBroker:
             "tool_name": tool_name,
             "action_description": action_description,
             "risk_level": risk_level,
+            "tool_params": dict(tool_params or {}),
+            "timeout_s": timeout,
+            "timeout_seconds": int(timeout),
+            "created_at": created_at,
+            "expires_at": expires_at,
             "task_id": task_id,
         }
         self._pending[approval_id] = fut
@@ -71,8 +79,10 @@ class ApprovalBroker:
                 "tool_name": tool_name,
                 "action_description": action_description,
                 "risk_level": risk_level,
-                "tool_params": tool_params or {},
+                "tool_params": meta["tool_params"],
                 "timeout_seconds": int(timeout),
+                "created_at": created_at,
+                "expires_at": expires_at,
             },
             task_id=task_id,
         )
@@ -133,6 +143,32 @@ class ApprovalBroker:
             task_id=meta.get("task_id", ""),
         )
         return True
+
+    def list_pending(self) -> list[dict[str, Any]]:
+        """返回当前待审批列表（供前端刷新后恢复审批卡片）。"""
+        now = int(time.time() * 1000)
+        out: list[dict[str, Any]] = []
+        for approval_id, meta in list(self._meta.items()):
+            fut = self._pending.get(approval_id)
+            if fut is None or fut.done():
+                continue
+            if meta.get("expires_at", 0) and meta["expires_at"] <= now:
+                continue
+            out.append({
+                "approval_id": approval_id,
+                "agent_id": meta["agent_id"],
+                "agent_name": meta["agent_name"],
+                "channel_id": meta["channel_id"],
+                "tool_name": meta["tool_name"],
+                "action_description": meta["action_description"],
+                "risk_level": meta["risk_level"],
+                "tool_params": meta.get("tool_params") or {},
+                "timeout_seconds": meta.get("timeout_seconds", int(meta.get("timeout_s", 300))),
+                "created_at": meta.get("created_at", 0),
+                "expires_at": meta.get("expires_at", 0),
+            })
+        out.sort(key=lambda x: x.get("created_at", 0))
+        return out
 
     def _resolve_timeout(self, timeout_s: float | None) -> float:
         for val in (timeout_s, self.timeout_s, getattr(self.ctx, "approval_timeout_s", None)):

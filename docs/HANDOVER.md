@@ -165,6 +165,9 @@ POST   /api/conversations/{id}/context/{compress|archive|reset}
 GET    /api/conversations/{id}/archives     GET /api/archives/{id}
 GET    /api/templates?kind=model   GET/PUT /api/core-config         GET /api/core-config/versions
 POST   /api/messages/ingest        （Adapter Host 回传员工回复，带 meta.chain_id/depth）
+POST   /api/channels/direct        {"agent_id":"…"} → 获取/创建私聊频道（幂等）
+POST   /api/channels/{id}/read     标记当前用户在该频道已读（GET /api/channels 返回 unread_count）
+GET    /api/approvals?channel_id=  当前挂起审批列表（前端刷新后恢复审批卡片）
 POST   /api/approvals/{approval_id}  {"approved":true|false,"comment":"…"} → Adapter Host POST /approvals/{id}
 ```
 
@@ -235,11 +238,11 @@ cd server/api-gateway && go test ./... -count=1 && go vet ./...
 
 # Python（agent-runtime）
 cd server/agent-runtime && python -m pytest tests/ -q
-# 预期：205 passed, 6 skipped
+# 预期：206 passed, 6 skipped
 
 # 前端
 cd client/web && npm test && npm run build
-# 预期：6 passed；build 通过
+# 预期：7 passed；build 通过
 ```
 
 ---
@@ -248,9 +251,9 @@ cd client/web && npm test && npm run build
 
 1. **OpenClaw 已真连（v3.1）**：CLI 模式一员工一隔离 agent；LaunchAgent 服务 plist 仍指向旧 Node 22.22.2（未修，如需 `openclaw gateway` 服务可跑 `openclaw gateway install --force`）；适配器用 `--local` 不依赖 gateway 进程
 2. **Hermes 已真连（v3.1）**：一员工一 profile（`hermes profile create --clone` + `--profile` 调用）；每次回复为新 session，上下文靠信封 recent_messages 拼入 prompt；默认执行前需人类审批（`placement.config.require_approval=false` 或 `HERMES_REQUIRE_APPROVAL=0` 可关）
-3. **审批往返已实现（v3.1）**：审批状态保存在 Adapter Host 内存中（重启即失效为拒绝；前端刷新也会丢失待审批卡片，待补持久化/查询接口）；Claude Code / Hermes / OpenClaw 适配器默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
+3. **审批往返已实现（v3.1）**：审批状态保存在 Adapter Host 内存中（重启即失效为拒绝）；已支持 `GET /api/approvals`（前端刷新后恢复待审批卡片），但尚未落 DB 持久化；Claude Code / Hermes / OpenClaw 适配器默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
 4. **鉴权已接入（v3.1）**：前端 → Vite 代理 → API Gateway JWT；im-core :8080 仍为开发直连端口，仅应监听本机/内网
-5. **私聊（DM）没有创建入口**；未读数未实现
+5. **私聊 + 未读数已实现（v3.1）**：左侧「发起私聊」→ `POST /api/channels/direct`（幂等），私聊无需 @ 直连对方员工；`GET /api/channels` 返回 `unread_count`，进入频道 / 新消息到达自动 `POST /api/channels/{id}/read`；非当前频道的最后消息预览仍显示为空（未在列表接口返回 last_message）
 6. **办公室「重启网关」「渠道配置」是占位提示**；定时任务是静态展示
 7. **种子员工 SOUL.md 仍不在磁盘**，但 local_dev 已改为在无 SOUL.md 时用信封携带的 `to_employee.soul` 兜底生效；通过向导/API 新建的员工仍会写出真实 SOUL.md
 8. **local_dev 无工具调用/技能**：只有对话人格 + 上下文（最近消息），不等同于 OpenClaw/Hermes 的完整员工

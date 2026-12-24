@@ -315,8 +315,11 @@ class AgentPlatformAdapter(Protocol):
 
 | 2026-12-24 | **P1 多员工隔离：Hermes profile 隔离 + OpenClaw 真实联调** | Hermes：`provision` 调 `hermes profile create <name> --clone` 建独立 profile（`~/.hermes/profiles/<name>`，独立配置/记忆/session/skills/SOUL.md），员工 soul 写入 profile SOUL.md，`send` 带 `--profile`；id 幂等。OpenClaw：重装 `openclaw@2026.7.1`（Node 22.23.4-6，`~/.local/bin/openclaw` wrapper）+ `@openclaw/deepseek-provider` 插件 + `~/.openclaw/.env` 有效 key；适配器改为真实 CLI：`openclaw agents add <id> --non-interactive --workspace` + `openclaw models --agent <id> auth paste-api-key --provider deepseek` + `openclaw agent --local --agent <id> --message --json`，一员工一隔离 agent（独立 workspace/agentDir/sessions/auth）；恢复审批默认开启。修复 Redeploy 未应用/持久化 provision 结果（`UpdatePlacement` + PostgresStore SQL + 2 个 fake）。真机验证：2 个 Hermes 员工（不同 profile/SOUL）与 2 个 OpenClaw 员工（不同 agentDir/SOUL/session）均真实回复「收到」并经 ingest 落库。测试：Python **205 passed, 6 skipped**、Go im-core **134 PASS** |
 
+| 2026-12-24 | **P2 审批列表恢复 + 私聊 + 未读数** | 审批：`ApprovalBroker.list_pending()` + Adapter Host `GET /approvals` + im-core `GET /api/approvals?channel_id=` + 前端 `refreshChannelData` 拉取（刷新后恢复审批卡片）。私聊：`POST /api/channels/direct`（`GetOrCreateDirectWithAgent` 幂等查找/创建 direct 频道，名称=员工名），`deploy/migrations/03-unread.sql`（`channel_reads` 表）+ `GET /api/channels` 返回 `unread_count` + `POST /api/channels/{id}/read`；前端左侧拆「项目组 / 私聊」两段、新增「发起私聊」弹窗与未读红点，进入频道 / 当前频道收到员工消息自动已读。真机验证：创建辛西亚私聊（幂等）→ WS 无 @ 消息直连路由 → 回复「收到」→ unread=1 → mark read → 0；Hermes 挂起审批 → GET /api/approvals 能看到 → 拒绝后清空。测试：Python **206 passed, 6 skipped**、Go im-core **137 PASS**、Web 7 passed |
+
 **联调后待办（v3.1）**：
 - [x] 审批往返（v3.1 完成，见上）
+- [x] 审批列表刷新恢复 + 私聊 + 未读数（v3.1 完成，见上）
 - [x] Hermes 适配器（v3.1 完成，见上；支持多员工）
 - [x] OpenClaw 真实联调（v3.1 完成，见上；支持多员工）
 - [ ] Codex 适配器

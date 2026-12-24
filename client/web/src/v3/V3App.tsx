@@ -11,6 +11,7 @@ import { OfficeView } from "./OfficeView";
 import {
   ArchivePreviewModal,
   CoreConfigModal,
+  DirectCreateModal,
   GroupCreateModal,
   ModelsModal,
   ProfileModal,
@@ -23,6 +24,7 @@ type ModalState =
   | { kind: "profile"; empId: string }
   | { kind: "wizard" }
   | { kind: "group" }
+  | { kind: "dm" }
   | { kind: "config" }
   | { kind: "models" }
   | { kind: "archive"; archive: Archive }
@@ -53,6 +55,53 @@ export function V3App() {
 
   const noRight = !(view === "chat" && rightOpen);
   const activeChannel = channels.find((c) => c.id === activeChannelId);
+  const groupChannels = channels.filter((c) => c.type !== "direct");
+  const directChannels = channels.filter((c) => c.type === "direct");
+
+  const renderChannelItem = (c: (typeof channels)[number]) => {
+    const st = settingsByChannel[c.id];
+    const owner = employees.find((e) => e.id === st?.owner_id);
+    const list = messagesByChannel[c.id] || [];
+    const last = [...list].reverse().find((m) => m.sender_type !== "system") || list.slice(-1)[0];
+    const preview = last
+      ? `${
+          last.sender_type === "agent"
+            ? last.sender_name || "员工"
+            : last.sender_type === "human"
+              ? "你"
+              : "系统"
+        }：${last.content}`
+      : c.type === "direct"
+        ? "私聊 · 直接对话"
+        : "暂无消息";
+    const unread = c.unread_count ?? 0;
+    return (
+      <div
+        key={c.id}
+        className={`chat-item ${view === "chat" && activeChannelId === c.id ? "active" : ""}`}
+        onClick={() => void store.selectChannel(c.id)}
+      >
+        <div
+          className="ci-avatar"
+          style={{ background: c.type === "direct" ? "var(--grad-teal)" : "var(--grad-brand)" }}
+        >
+          {c.type === "direct" ? "💬" : "🎨"}
+        </div>
+        <div className="ci-body">
+          <div className="ci-name">
+            {c.name}
+            {owner ? (
+              <span className="ci-owner-star" title={`群主 ${owner.name}`}>
+                ★
+              </span>
+            ) : null}
+            {unread > 0 ? <span className="ci-unread">{unread > 99 ? "99+" : unread}</span> : null}
+          </div>
+          <div className="ci-preview">{preview.slice(0, 90)}</div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -98,52 +147,29 @@ export function V3App() {
             <button className="btn-create-group" onClick={() => setModal({ kind: "group" })}>
               <Icon name="plus" /> 新建项目组
             </button>
+            <button className="btn-create-group" onClick={() => setModal({ kind: "dm" })}>
+              <Icon name="chat" /> 发起私聊
+            </button>
           </div>
           <div className="side-scroll">
             <div className="side-section-title">
               <span>项目组</span>
-              <span>{channels.length}</span>
+              <span>{groupChannels.length}</span>
             </div>
-            {channels.map((c) => {
-              const st = settingsByChannel[c.id];
-              const owner = employees.find((e) => e.id === st?.owner_id);
-              const list = messagesByChannel[c.id] || [];
-              const last = [...list].reverse().find((m) => m.sender_type !== "system") || list.slice(-1)[0];
-              const preview = last
-                ? `${
-                    last.sender_type === "agent"
-                      ? last.sender_name || "员工"
-                      : last.sender_type === "human"
-                        ? "你"
-                        : "系统"
-                  }：${last.content}`
-                : "暂无消息";
-              return (
-                <div
-                  key={c.id}
-                  className={`chat-item ${view === "chat" && activeChannelId === c.id ? "active" : ""}`}
-                  onClick={() => void store.selectChannel(c.id)}
-                >
-                  <div className="ci-avatar" style={{ background: "var(--grad-brand)" }}>
-                    {c.type === "direct" ? "💬" : "🎨"}
-                  </div>
-                  <div className="ci-body">
-                    <div className="ci-name">
-                      {c.name}
-                      {owner ? (
-                        <span className="ci-owner-star" title={`群主 ${owner.name}`}>
-                          ★
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="ci-preview">{preview.slice(0, 90)}</div>
-                  </div>
-                </div>
-              );
-            })}
-            {channels.length === 0 && !booting ? (
+            {groupChannels.map(renderChannelItem)}
+            {groupChannels.length === 0 && !booting ? (
               <div className="side-panel-tip" style={{ padding: "8px 10px" }}>
                 还没有项目组。点上面「新建项目组」。
+              </div>
+            ) : null}
+            <div className="side-section-title" style={{ marginTop: 10 }}>
+              <span>私聊</span>
+              <span>{directChannels.length}</span>
+            </div>
+            {directChannels.map(renderChannelItem)}
+            {directChannels.length === 0 ? (
+              <div className="side-panel-tip" style={{ padding: "8px 10px" }}>
+                还没有私聊。点上面「发起私聊」和某位员工一对一聊。
               </div>
             ) : null}
           </div>
@@ -191,6 +217,7 @@ export function V3App() {
         />
       ) : null}
       {modal?.kind === "group" ? <GroupCreateModal onClose={() => setModal(null)} /> : null}
+      {modal?.kind === "dm" ? <DirectCreateModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "config" ? <CoreConfigModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "models" ? <ModelsModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "archive" ? <ArchivePreviewModal archive={modal.archive} onClose={() => setModal(null)} /> : null}

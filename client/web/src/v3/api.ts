@@ -3,6 +3,7 @@
 import { useAuthStore } from "../stores/authStore";
 import type {
   Announcement,
+  ApprovalRequest,
   Archive,
   Channel,
   ChannelMember,
@@ -106,6 +107,9 @@ export const api = {
     members: (id: string) =>
       get<{ members: ChannelMember[] }>(`/api/channels/${enc(id)}/members`).then((r) => r.members ?? []),
     create: (req: CreateChannelRequest) => post<{ id: string; name: string; type?: string }>("/api/channels", req),
+    createDirect: (agentId: string) =>
+      post<{ id: string; type: string }>("/api/channels/direct", { agent_id: agentId }),
+    markRead: (id: string) => post<{ ok: boolean }>(`/api/channels/${enc(id)}/read`, {}),
   },
   messages: {
     history: (channelId: string) =>
@@ -135,6 +139,10 @@ export const api = {
       get<{ versions: CoreConfigVersion[] }>("/api/core-config/versions").then((r) => r.versions ?? []),
   },
   approvals: {
+    list: (channelId?: string) =>
+      get<{ approvals: ApprovalRequest[] }>(
+        `/api/approvals${channelId ? `?channel_id=${enc(channelId)}` : ""}`,
+      ).then((r) => r.approvals ?? []),
     resolve: (approvalId: string, body: { approved: boolean; comment?: string }) =>
       post<{ ok: boolean; approval_id: string; approved: boolean }>(
         `/api/approvals/${enc(approvalId)}`,

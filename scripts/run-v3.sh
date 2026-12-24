@@ -22,6 +22,7 @@ done
 echo "[3/5] 应用 v3 迁移 + 演示种子数据..."
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < deploy/migrations/02-v3.sql
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < scripts/seed-v3-demo.sql
+docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < deploy/migrations/03-unread.sql
 
 echo "[4/5] 启动 im-core (:8080)、API Gateway (:3000) 与 agent-runtime / Adapter Host (:50051)..."
 ( cd server/im-core && go run ./cmd/server/main.go ) &

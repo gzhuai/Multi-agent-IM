@@ -208,6 +208,15 @@ export const useV3Store = create<V3Store>((set, get) => ({
     set({ activeChannelId: id, view: "chat", rightTab: "announce", rightOpen: true });
     get().wsSend?.({ type: "subscribe", channel_id: id });
     await get().refreshChannelData(id);
+    // 进入频道即标记已读
+    try {
+      await api.channels.markRead(id);
+    } catch {
+      // 标记已读失败不阻塞切换频道
+    }
+    set((s) => ({
+      channels: s.channels.map((c) => (c.id === id ? { ...c, unread_count: 0 } : c)),
+    }));
   },
 
   refreshChannelData: async (id) => {
@@ -216,8 +225,9 @@ export const useV3Store = create<V3Store>((set, get) => ({
       api.conversation.settings(id),
       api.conversation.archives(id),
       api.channels.members(id),
+      api.approvals.list(id),
     ]);
-    const [history, settings, archives, members] = results;
+    const [history, settings, archives, members, approvals] = results;
     set((s) => {
       const next: Partial<V3Store> = {};
       if (history.status === "fulfilled") {
@@ -231,6 +241,15 @@ export const useV3Store = create<V3Store>((set, get) => ({
       }
       if (members.status === "fulfilled") {
         next.membersByChannel = { ...s.membersByChannel, [id]: members.value };
+      }
+      if (approvals.status === "fulfilled") {
+        next.approvalsByChannel = {
+          ...s.approvalsByChannel,
+          [id]: approvals.value.map((a) => ({
+            ...a,
+            received_at: a.received_at ?? a.created_at ?? Date.now(),
+          })),
+        };
       }
       return next;
     });
@@ -257,19 +276,31 @@ export const useV3Store = create<V3Store>((set, get) => ({
     if (type === "message") {
       const msg = data.message as ChatMessage | undefined;
       if (!msg || !msg.channel_id) return;
+      const activeNow = get().activeChannelId;
+      const countsUnread = msg.sender_type !== "human" && msg.sender_type !== "system";
       set((s) => {
         const thinking = { ...s.thinking };
         if (msg.sender_type === "agent" && thinking[msg.channel_id]?.agentId === msg.sender_id) {
           delete thinking[msg.channel_id];
         }
+        const bump = countsUnread && activeNow !== msg.channel_id;
+        const channels = bump
+          ? s.channels.map((c) =>
+              c.id === msg.channel_id ? { ...c, unread_count: (c.unread_count ?? 0) + 1 } : c,
+            )
+          : s.channels;
         return {
           messagesByChannel: {
             ...s.messagesByChannel,
             [msg.channel_id]: appendMessage(s.messagesByChannel[msg.channel_id], msg),
           },
           thinking,
+          channels,
         };
       });
+      if (countsUnread && activeNow === msg.channel_id) {
+        void api.channels.markRead(msg.channel_id).catch(() => {});
+      }
       return;
     }
 
@@ -318,7 +349,9 @@ export const useV3Store = create<V3Store>((set, get) => ({
               ? (payload.tool_params as Record<string, unknown>)
               : undefined,
           timeout_seconds: typeof payload.timeout_seconds === "number" ? payload.timeout_seconds : undefined,
-          received_at: Date.now(),
+          created_at: typeof payload.created_at === "number" ? payload.created_at : undefined,
+          expires_at: typeof payload.expires_at === "number" ? payload.expires_at : undefined,
+          received_at: typeof payload.created_at === "number" ? payload.created_at : Date.now(),
         };
         if (!approval.approval_id || !channelId) return;
         set((s) => {

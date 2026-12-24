@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useV3Store } from "./store";
 
 describe("v3 store approvals", () => {
@@ -70,5 +70,44 @@ describe("v3 store approvals", () => {
       payload: { channel_id: "ch1", approval_id: "ap-3", approved: false },
     });
     expect(useV3Store.getState().approvalsByChannel["ch1"]).toHaveLength(0);
+  });
+
+  it("restores pending approvals from GET /api/approvals on channel refresh", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.startsWith("/api/approvals")) {
+        return json({
+          approvals: [
+            {
+              approval_id: "ap-restored",
+              agent_id: "e1",
+              agent_name: "赫尔墨斯",
+              channel_id: "ch1",
+              tool_name: "hermes chat",
+              action_description: "执行任务",
+              risk_level: "high",
+              timeout_seconds: 120,
+              created_at: Date.now() - 5000,
+            },
+          ],
+        });
+      }
+      if (url.startsWith("/api/messages")) return json({ messages: [] });
+      if (url.includes("/archives")) return json({ archives: [] });
+      if (url.includes("/members")) return json({ members: [] });
+      return json({ context_tokens: 0, context_limit: 100, nudge_enabled: false, nudge_interval: 300 });
+    }) as unknown as typeof fetch;
+    try {
+      await useV3Store.getState().refreshChannelData("ch1");
+      const pending = useV3Store.getState().approvalsByChannel["ch1"] ?? [];
+      expect(pending).toHaveLength(1);
+      expect(pending[0].approval_id).toBe("ap-restored");
+      expect(pending[0].received_at).toBeGreaterThan(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

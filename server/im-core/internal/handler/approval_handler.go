@@ -13,6 +13,7 @@ import (
 // ApprovalResolver 把审批决定转发给 Adapter Host（*service.HTTPAdapterSender 实现）。
 type ApprovalResolver interface {
 	ResolveApproval(ctx context.Context, approvalID string, approved bool, comment, actor string) error
+	ListApprovals(ctx context.Context) ([]service.ApprovalInfo, error)
 }
 
 // ApprovalHandler 处理前端的审批回传：POST /api/approvals/{approval_id}
@@ -34,12 +35,20 @@ type approvalRequest struct {
 }
 
 func (h *ApprovalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/approvals"), "/")
+	if path == "" {
+		if r.Method == http.MethodGet {
+			h.List(w, r)
+			return
+		}
+		writeErrorJSON(w, http.StatusNotFound, "approval not found")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	const prefix = "/api/approvals/"
-	approvalID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, prefix))
+	approvalID := strings.TrimSpace(path)
 	if approvalID == "" || strings.Contains(approvalID, "/") {
 		writeErrorJSON(w, http.StatusNotFound, "approval not found")
 		return
@@ -74,4 +83,30 @@ func (h *ApprovalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"approval_id": approvalID,
 		"approved":    *req.Approved,
 	})
+}
+
+// List 处理 GET /api/approvals?channel_id=...：返回当前挂起的审批（前端刷新后恢复卡片）。
+func (h *ApprovalHandler) List(w http.ResponseWriter, r *http.Request) {
+	if h.resolver == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "approval resolver not configured")
+		return
+	}
+	items, err := h.resolver.ListApprovals(r.Context())
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if items == nil {
+		items = []service.ApprovalInfo{}
+	}
+	if channelID := strings.TrimSpace(r.URL.Query().Get("channel_id")); channelID != "" {
+		filtered := make([]service.ApprovalInfo, 0, len(items))
+		for _, it := range items {
+			if it.ChannelID == channelID {
+				filtered = append(filtered, it)
+			}
+		}
+		items = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"approvals": items})
 }
