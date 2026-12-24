@@ -7,6 +7,7 @@ import type {
   AgentEvent,
   ApprovalRequest,
   Archive,
+  ChannelDocument,
   Channel,
   ChannelMember,
   ChatMessage,
@@ -37,6 +38,7 @@ interface V3Store {
   membersByChannel: Record<string, ChannelMember[]>;
   settingsByChannel: Record<string, ConversationSettings | undefined>;
   archivesByChannel: Record<string, Archive[]>;
+  documentsByChannel: Record<string, ChannelDocument[]>;
   messagesByChannel: Record<string, ChatMessage[]>;
   activeChannelId: string | null;
   routeByMessage: Record<string, RouteInfo>;
@@ -113,6 +115,7 @@ export const useV3Store = create<V3Store>((set, get) => ({
   membersByChannel: {},
   settingsByChannel: {},
   archivesByChannel: {},
+  documentsByChannel: {},
   messagesByChannel: {},
   activeChannelId: null,
   routeByMessage: {},
@@ -227,8 +230,9 @@ export const useV3Store = create<V3Store>((set, get) => ({
       api.conversation.archives(id),
       api.channels.members(id),
       api.approvals.list(id),
+      api.docs.list(id),
     ]);
-    const [history, settings, archives, members, approvals] = results;
+    const [history, settings, archives, members, approvals, docs] = results;
     set((s) => {
       const next: Partial<V3Store> = {};
       if (history.status === "fulfilled") {
@@ -251,6 +255,9 @@ export const useV3Store = create<V3Store>((set, get) => ({
             received_at: a.received_at ?? a.created_at ?? Date.now(),
           })),
         };
+      }
+      if (docs.status === "fulfilled") {
+        next.documentsByChannel = { ...s.documentsByChannel, [id]: docs.value };
       }
       return next;
     });

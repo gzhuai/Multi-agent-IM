@@ -4,11 +4,12 @@ import { Icon } from "./icons";
 import { PlatformBadge, STATUS_LABELS, avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
 import { useV3Store } from "./store";
 import { api, errText } from "./api";
-import type { Archive, Employee } from "./types";
+import type { Archive, ChannelDocument, Employee } from "./types";
 
 interface Props {
   onOpenProfile: (empId: string) => void;
   onPreviewArchive: (arc: Archive) => void;
+  onOpenDoc: (doc: ChannelDocument | null) => void;
 }
 
 const TABS: Array<{ key: "announce" | "members" | "feed"; label: string }> = [
@@ -17,13 +18,14 @@ const TABS: Array<{ key: "announce" | "members" | "feed"; label: string }> = [
   { key: "feed", label: "动态" },
 ];
 
-export function RightPanel({ onOpenProfile, onPreviewArchive }: Props) {
+export function RightPanel({ onOpenProfile, onPreviewArchive, onOpenDoc }: Props) {
   const store = useV3Store();
   const {
     activeChannelId,
     rightTab,
     settingsByChannel,
     archivesByChannel,
+    documentsByChannel,
     membersByChannel,
     employees,
     feed,
@@ -35,7 +37,9 @@ export function RightPanel({ onOpenProfile, onPreviewArchive }: Props) {
 
   const settings = settingsByChannel[activeChannelId];
   const archives = archivesByChannel[activeChannelId] ?? [];
+  const docs = documentsByChannel[activeChannelId] ?? [];
   const members = membersByChannel[activeChannelId] ?? [];
+  const fmtBytes = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
   const isDirect = channel.type === "direct";
   const tabs = isDirect ? TABS.filter((t) => t.key !== "members") : TABS;
   const activeTab = tabs.some((t) => t.key === rightTab) ? rightTab : tabs[0].key;
@@ -89,10 +93,18 @@ export function RightPanel({ onOpenProfile, onPreviewArchive }: Props) {
             <>
               <div className="card">
                 <div className="card-title">
-                  <Icon name="pin" /> 群公告 · 共享工作区
+                  <Icon name="pin" /> 群公告 · 文档库
+                  <button
+                    className="ctx-btn"
+                    style={{ marginLeft: "auto" }}
+                    onClick={() => onOpenDoc(null)}
+                    title="新建文档"
+                  >
+                    <Icon name="plus" /> 新建
+                  </button>
                 </div>
                 <div className="ann-card-body">
-                  {ann?.title || "暂未设置群公告"}
+                  {ann?.title || "共享工作区 · 所有员工可见"}
                   {ann?.path ? (
                     <>
                       <br />
@@ -100,19 +112,30 @@ export function RightPanel({ onOpenProfile, onPreviewArchive }: Props) {
                     </>
                   ) : null}
                 </div>
-                {ann?.docs && ann.docs.length > 0 ? (
+                {docs.length > 0 ? (
                   <div className="doc-list">
-                    {ann.docs.map((d, i) => (
-                      <div key={i} className="doc-item" style={{ cursor: "default" }}>
+                    {docs.map((d) => (
+                      <div
+                        key={d.id}
+                        className="doc-item"
+                        style={{ cursor: "pointer" }}
+                        onClick={() => onOpenDoc(d)}
+                        title="点击查看 / 编辑"
+                      >
                         <span className="d-ico">
                           <Icon name="file" />
                         </span>
                         <span className="d-name">{d.name}</span>
-                        <span className="d-size">{d.size || ""}</span>
+                        <span className="d-size">{fmtBytes(d.size_bytes || 0)}</span>
                       </div>
                     ))}
                   </div>
-                ) : null}
+                ) : (
+                  <div className="meter-hint">暂无文档。点「新建」写 Markdown，或上传 .md / .txt 文件。</div>
+                )}
+                <div className="meter-hint" style={{ marginTop: 6 }}>
+                  文档会自动作为群公告上下文注入员工的每次对话。
+                </div>
               </div>
 
               <div className="card">

@@ -14,6 +14,7 @@
 | **审批往返（v3.1）** | ✅ 真实可用 | `approval_needed` → 前端 ApprovalCard → `POST /api/approvals/{id}` → Adapter Host 唤醒；Claude Code 默认执行前需人类批准（拒绝/超时自动取消，不执行 CLI） |
 | **JWT 鉴权（v3.1）** | ✅ 真实可用 | 前端经 Vite 代理走 API Gateway（:3000）JWT；Gateway 覆盖伪造身份头；未登录 401，登录页 dev / dev123456 |
 | 前端（消息 / 通讯录 / 安置向导 / 身份名片 / 龙虾办公室 / 核心配置） | ✅ 真实可用 | `client/web` React，`src/v3/` 下；build 全绿 |
+| **文档库 / 共享工作区（v3.1）** | ✅ 真实可用 | `documents` 表（`05-documents.sql`，含 3 篇种子文档）+ `GET/POST /api/documents`、`GET/PUT/DELETE /api/documents/{id}`；右侧群公告「文档库」新建/编辑/上传 .md/.txt/删除；文档内容自动注入每次对话的 `context.documents`（所有适配器 prompt 可见） |
 | **Claude Code** 员工 | ✅ **真连上** | `claude_code` 适配器调本机 `claude` CLI（headless），真实执行、真实计费/turns |
 | **local_dev** 员工（本地替身） | ✅ 真实运行 | DeepSeek API 真实生成回复（**不是** OpenClaw/Hermes）；仅对话+人格，无工具 |
 | **OpenClaw（v3.1）** | ✅ **真连上（可多员工）** | `openclaw` 适配器（CLI 模式）：provision 调 `openclaw agents add <id> --non-interactive --workspace <dir>` 创建隔离 agent（独立 workspace/agentDir/sessions/auth，`~/.openclaw/agents/<id>`），并用 `openclaw models --agent <id> auth paste-api-key` 写该 agent 的 DeepSeek 鉴权；send 用 `openclaw agent --local --agent <id> --message <prompt> --json`；默认执行前需人类审批 |
@@ -171,6 +172,9 @@ POST   /api/channels/{id}/read     标记当前用户在该频道已读（GET /a
 GET    /api/approvals?channel_id=  当前挂起审批列表（前端刷新后恢复审批卡片）
 POST   /api/approvals/{approval_id}  {"approved":true|false,"comment":"…"} → Adapter Host POST /approvals/{id}
 POST   /api/ops/restart-gateway     重载 Adapter Host 适配器（办公室「重启网关」）
+GET    /api/documents?channel_id=   列出频道文档（含内容）
+POST   /api/documents               {channel_id,name,content} 新建文档
+GET/PUT/DELETE /api/documents/{id}  读取 / 更新 / 删除文档
 ```
 
 **Reset 数据**（清空库重新初始化）：
@@ -200,6 +204,7 @@ server/im-core/                # Go：IM 核心 + v3 路由内核
   internal/service/v3_dispatcher.go  # 调度接线：信封构建 / 调 Adapter Host / 接力 / 督促 / 系统消息
   internal/service/v3_employee.go    # 员工 CRUD + provision 联动 + redeploy/offline
   internal/service/v3_provisioner.go # HTTPAdapterSender.Provision（/adapters/{platform}/provision）
+  internal/handler/document_handler.go + service/document.go + repository/v3_document_store.go  # 文档库
   internal/service/v3_conversation.go# 督促设置 / 上下文三档 / 归档 markdown
   internal/service/v3_config.go      # 模板库 / 核心配置（版本化 + 校验）
   internal/service/nudge_scheduler.go# 督促定时器（只唤醒群主）
@@ -242,7 +247,7 @@ cd server/api-gateway && go test ./... -count=1 && go vet ./...
 
 # Python（agent-runtime）
 cd server/agent-runtime && python -m pytest tests/ -q
-# 预期：214 passed, 6 skipped
+# 预期：215 passed, 6 skipped
 
 # 前端
 cd client/web && npm test && npm run build

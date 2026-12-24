@@ -323,11 +323,14 @@ class AgentPlatformAdapter(Protocol):
 
 | 2026-12-24 | **P1/P2 收尾：Codex 适配器 + 审批 DB 持久化 + 成员状态持久化** | Codex：新增 `adapters/codex.py`（`codex exec --json --skip-git-repo-check --sandbox workspace-write --output-last-message <tmp> -`，解析 JSONL thread_id/usage + 文件最终消息；默认审批；前后端平台 `codex` 支持）。本机已装 Codex CLI 0.180.0，但 provider `api.ofox.ai` 网络不可达且 Codex 只支持 Responses API（DeepSeek 不支持），真机 E2E 待 provider 恢复。审批持久化：`04-approvals.sql` `approvals` 表 + `approval_store.py`（save_pending/resolve/expire_pending）；Adapter Host 重启时遗留 pending 自动标 timeout。成员状态持久化：事件桥 `EventToAgentStatus` 映射 THINKING/WORKING/WAITING/IDLE 写回 `agents.status`，前端刷新后兜底显示。真机验证：Hermes pending → DB status=pending / agents.status=WAITING → 拒绝 → DB denied / IDLE；kill + 重启 Adapter Host → 遗留 pending 自动 timeout。测试：Go im-core **141 PASS**、Python **214 passed, 6 skipped**、Web 10 passed |
 
+| 2026-12-24 | **P2 资产层起步：项目组文档库 / 共享工作区** | 新增 `deploy/migrations/05-documents.sql`（`documents` 表 + 绘本相册项目 3 篇种子文档）；im-core `DocumentService` + `PostgreSQL` 仓储 + `DocumentHandler`（`GET/POST /api/documents`、`GET/PUT/DELETE /api/documents/{id}`）；dispatch 信封 `context.documents` 注入（最多 6 篇 / 单篇 2000 字 / 总计 8000 字），local_dev / Claude Code / Hermes / OpenClaw / Codex prompt 均拼接项目文档；前端右侧「群公告 · 文档库」支持新建、编辑、上传 .md/.txt、删除；`ChatView` 公告条文档数改为真实文档数。真机验证：3 篇种子文档 → 新建/更新/读取/删除 → @辛西亚「根据 PRD.md 总结核心功能」回复命中 PRD 内容（上传照片/语音、生成故事与配图、导出 PDF） |
+
 **联调后待办（v3.1）**：
 - [x] 审批往返（v3.1 完成，见上）
 - [x] 审批列表刷新恢复 + 私聊 + 未读数（v3.1 完成，见上）
 - [x] 频道列表最新消息预览 + 渠道配置弹窗（v3.1 完成，见上）
 - [x] 办公室重启网关 / 定时任务做实（v3.1 完成，见上）
+- [x] 文档库 / 共享工作区（v3.1 完成，见上；资产层起步）
 - [x] Hermes 适配器（v3.1 完成，见上；支持多员工）
 - [x] OpenClaw 真实联调（v3.1 完成，见上；支持多员工）
 - [x] Codex 适配器（v3.1 完成；真机 E2E 待 provider 恢复）

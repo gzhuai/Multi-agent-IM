@@ -471,6 +471,35 @@ func TestBuildDispatchEnvelope_Fields(t *testing.T) {
 	assert.Equal(t, "emp_x", chainOut["from_employee_id"])
 }
 
+func TestBuildDispatchEnvelope_Documents(t *testing.T) {
+	env := BuildDispatchEnvelope(EnvelopeOptions{
+		ChannelType: "group",
+		Documents: []domain.ChannelDocument{
+			{Name: "PRD.md", Content: "# PRD 内容"},
+			{Name: "方案.md", Content: "方案内容"},
+		},
+	})
+	ctxMap := env["context"].(map[string]any)
+	docs := ctxMap["documents"].([]map[string]any)
+	require.Len(t, docs, 2)
+	assert.Equal(t, "PRD.md", docs[0]["name"])
+	assert.Equal(t, "# PRD 内容", docs[0]["content"])
+	// 空文档集合仍返回空数组
+	env2 := BuildDispatchEnvelope(EnvelopeOptions{ChannelType: "group"})
+	docs2 := env2["context"].(map[string]any)["documents"].([]map[string]any)
+	assert.Len(t, docs2, 0)
+
+	// 超长内容按单文档上限截断
+	long := make([]rune, 5000)
+	for i := range long {
+		long[i] = '字'
+	}
+	env3 := BuildDispatchEnvelope(EnvelopeOptions{ChannelType: "group", Documents: []domain.ChannelDocument{{Name: "long.md", Content: string(long)}}})
+	d3 := env3["context"].(map[string]any)["documents"].([]map[string]any)
+	c3 := []rune(d3[0]["content"].(string))
+	assert.LessOrEqual(t, len(c3), 2001)
+}
+
 func TestBuildDispatchEnvelope_NilMessageSafe(t *testing.T) {
 	env := BuildDispatchEnvelope(EnvelopeOptions{ChannelType: "group"})
 	assert.Equal(t, "", env["channel_id"])

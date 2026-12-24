@@ -276,9 +276,19 @@ func (d *V3Dispatcher) sendEnvelope(
 	if err != nil {
 		log.Printf("[v3] recent messages error for %s: %v", msg.ChannelID, err)
 	}
+	var docs []domain.ChannelDocument
+	if lister, ok := d.store.(interface {
+		ListChannelDocuments(context.Context, string) ([]domain.ChannelDocument, error)
+	}); ok {
+		if ds, derr := lister.ListChannelDocuments(ctx, msg.ChannelID); derr == nil {
+			docs = ds
+		} else {
+			log.Printf("[v3] documents error for %s: %v", msg.ChannelID, derr)
+		}
+	}
 	env := BuildDispatchEnvelope(EnvelopeOptions{
 		Message: msg, ChannelType: info.Type, Target: emp, OwnerID: info.OwnerID,
-		Reason: reason, Announcement: ann, Recent: recent, Chain: chain,
+		Reason: reason, Announcement: ann, Recent: recent, Documents: docs, Chain: chain,
 		FromEmployeeID: fromEmpID, Limit: d.recentLimit,
 	})
 	if err := d.sender.Send(ctx, platformAdapterName(emp.Platform), placementToMap(emp.Placement, emp), env); err != nil {
@@ -339,9 +349,41 @@ type EnvelopeOptions struct {
 	Reason         RouteReason
 	Announcement   domain.Announcement
 	Recent         []domain.Message
+	Documents      []domain.ChannelDocument
 	Chain          *ChainState
 	FromEmployeeID string
 	Limit          int
+}
+
+// compactDocumentsForEnvelope 把频道文档压缩进信封 context.documents
+// （最多 6 份、单文档 2000 字符、总计 8000 字符，避免上下文爆炸）。
+func compactDocumentsForEnvelope(docs []domain.ChannelDocument) []map[string]any {
+	const maxDocs = 6
+	const maxDocRunes = 2000
+	const maxTotalRunes = 8000
+	out := make([]map[string]any, 0, len(docs))
+	total := 0
+	for _, d := range docs {
+		if len(out) >= maxDocs {
+			break
+		}
+		name := strings.TrimSpace(d.Name)
+		if name == "" {
+			continue
+		}
+		content := strings.TrimSpace(d.Content)
+		runes := []rune(content)
+		if len(runes) > maxDocRunes {
+			content = string(runes[:maxDocRunes]) + "…"
+			runes = []rune(content)
+		}
+		if total+len(runes) > maxTotalRunes {
+			break
+		}
+		total += len(runes)
+		out = append(out, map[string]any{"name": name, "content": content})
+	}
+	return out
 }
 
 // BuildDispatchEnvelope 构造发送给 Adapter Host 的消息信封（与 adapters 包约定一致）：
@@ -393,6 +435,7 @@ func BuildDispatchEnvelope(o EnvelopeOptions) map[string]any {
 				"path":  o.Announcement.Path,
 			},
 			"recent_messages": recent,
+			"documents":       compactDocumentsForEnvelope(o.Documents),
 		},
 		"created_at": time.Now().Format(time.RFC3339),
 	}

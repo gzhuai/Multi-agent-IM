@@ -176,6 +176,39 @@ def envelope_history(envelope: dict[str, Any]) -> list[dict[str, str]]:
     return out
 
 
+def envelope_documents(envelope: dict[str, Any]) -> list[dict[str, str]]:
+    """取信封 context.documents（项目组文档库 / 共享工作区文档）。"""
+    raw = (envelope.get("context") or {}).get("documents") or []
+    out: list[dict[str, str]] = []
+    for d in raw:
+        if not isinstance(d, dict):
+            continue
+        name = str(d.get("name") or "").strip()
+        content = str(d.get("content") or "").strip()
+        if name:
+            out.append({"name": name, "content": content})
+    return out
+
+
+def format_documents_for_prompt(envelope: dict[str, Any], max_chars: int = 4000) -> str:
+    """把 envelope.context.documents 拼成提示词里的「项目文档」块（限制总长度）。"""
+    docs = envelope_documents(envelope)
+    if not docs:
+        return ""
+    parts: list[str] = ["（群公告 / 项目文档，供参考）"]
+    total = 0
+    for d in docs:
+        block = f"### {d['name']}\n{d['content']}"
+        if total + len(block) > max_chars:
+            remain = max_chars - total
+            if remain > 60:
+                parts.append(block[:remain] + "…")
+            break
+        parts.append(block)
+        total += len(block)
+    return "\n".join(parts)
+
+
 def envelope_chain_meta(envelope: dict[str, Any]) -> dict[str, Any]:
     """取出信封上的接力链信息，写入回复 meta 供 im-core 继续接力/防环。"""
     chain = envelope.get("chain") or {}

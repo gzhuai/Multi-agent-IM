@@ -1190,3 +1190,13 @@ h1, h2, h3, h4, p { margin: 0; }
   justify-content: center;
   flex: none;
 }
+
+/* doc library editor */
+.doc-editor {
+  width: 100%;
+  min-height: 340px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}

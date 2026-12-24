@@ -1346,3 +1346,19 @@ async def test_approval_broker_persists_save_resolve_timeout(tmp_path):
     host = AdapterHost(ctx, adapters={})
     await host.expire_stale_approvals()
     assert len(store.expired) == 1
+
+
+async def test_local_dev_uses_envelope_documents(tmp_path):
+    seen = {}
+
+    async def fake_llm(system_prompt, messages):
+        seen["sys"] = system_prompt
+        return "按 PRD 执行"
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = LocalDevAdapter(ctx, llm_fn=fake_llm)
+    env = make_envelope("按文档做", emp_id="emp_x", emp_name="辛西亚")
+    env["context"]["documents"] = [{"name": "PRD.md", "content": "核心需求是绘本相册"}]
+    await adapter.send({"agent_id": "emp_x"}, env)
+    assert "PRD.md" in seen["sys"]
+    assert "核心需求是绘本相册" in seen["sys"]

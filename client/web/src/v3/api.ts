@@ -4,6 +4,7 @@ import { useAuthStore } from "../stores/authStore";
 import type {
   Announcement,
   ApprovalRequest,
+  ChannelDocument,
   Archive,
   Channel,
   ChannelMember,
@@ -127,6 +128,18 @@ export const api = {
     archive: (archiveId: string) => get<Archive>(`/api/archives/${enc(archiveId)}`),
     update: (id: string, body: { owner_id?: string; announcement?: Announcement }) =>
       patch<ConversationSettings>(`/api/conversations/${enc(id)}`, body),
+  },
+  docs: {
+    list: (channelId: string) =>
+      get<{ documents: ChannelDocument[] }>(`/api/documents?channel_id=${enc(channelId)}`).then(
+        (r) => r.documents ?? [],
+      ),
+    get: (id: string) => get<ChannelDocument>(`/api/documents/${enc(id)}`),
+    create: (body: { channel_id: string; name: string; content: string }) =>
+      post<ChannelDocument>("/api/documents", body),
+    update: (id: string, body: { name?: string; content?: string }) =>
+      put<ChannelDocument>(`/api/documents/${enc(id)}`, body),
+    remove: (id: string) => del<{ ok: boolean }>(`/api/documents/${enc(id)}`),
   },
   templates: (kind?: string) =>
     get<{ templates: ConfigTemplate[] }>(`/api/templates${kind ? `?kind=${enc(kind)}` : ""}`).then(

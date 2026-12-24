@@ -7,7 +7,7 @@ import { PlatformBadge, avatarEmoji, avatarGrad, errMsg } from "./ui";
 import { useV3Store } from "./store";
 import { api, errText } from "./api";
 import { platformInfo } from "./types";
-import type { Archive, CoreConfigVersion, Employee } from "./types";
+import type { Archive, ChannelDocument, CoreConfigVersion, Employee } from "./types";
 
 // ── 通用外壳 ─────────────────────────────────────────────────────────────────
 
@@ -1095,6 +1095,162 @@ export function ChannelConfigModal({ onClose }: { onClose: () => void }) {
         <button className="btn btn-primary" onClick={onClose}>
           关闭
         </button>
+      </div>
+    </Overlay>
+  );
+}
+
+// ── 文档库：新建 / 编辑 / 上传 ───────────────────────────────────────────────
+
+export function DocModal({
+  channelId,
+  doc,
+  onClose,
+}: {
+  channelId: string;
+  doc: ChannelDocument | null;
+  onClose: () => void;
+}) {
+  const store = useV3Store();
+  const [name, setName] = useState(doc?.name || "新文档.md");
+  const [content, setContent] = useState(doc?.content || "");
+  const [loading, setLoading] = useState(!!doc?.id && doc?.content === undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!doc?.id || doc.content !== undefined) return;
+    let alive = true;
+    api.docs
+      .get(doc.id)
+      .then((full) => {
+        if (!alive) return;
+        setName(full.name);
+        setContent(full.content || "");
+      })
+      .catch((e) => alive && setError(errText(e)))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [doc]);
+
+  const onPickFile = (file: File | null) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setContent(String(reader.result || ""));
+      if (!doc && (name === "新文档.md" || !name.trim())) setName(file.name);
+    };
+    reader.readAsText(file);
+  };
+
+  const save = async () => {
+    const n = name.trim();
+    if (!n) {
+      setError("请填写文档名称");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      if (doc?.id) {
+        await api.docs.update(doc.id, { name: n, content });
+        store.showToast(`已保存 ${n}`);
+      } else {
+        await api.docs.create({ channel_id: channelId, name: n, content });
+        store.showToast(`已创建 ${n}`);
+      }
+      await store.refreshChannelData(channelId);
+      onClose();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!doc?.id) return;
+    if (!window.confirm(`删除文档「${doc.name}」？`)) return;
+    setBusy(true);
+    try {
+      await api.docs.remove(doc.id);
+      await store.refreshChannelData(channelId);
+      store.showToast("文档已删除");
+      onClose();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Overlay onClose={onClose} narrow={false}>
+      <ModalHead
+        icon="file"
+        title={doc?.id ? "编辑文档" : "新建文档"}
+        sub="项目文档会自动进入群公告上下文，所有员工都能看到"
+        onClose={onClose}
+      />
+      <div className="modal-body">
+        {loading ? (
+          <div className="side-panel-tip">正在加载文档…</div>
+        ) : (
+          <>
+            <div className="field">
+              <label>文档名称</label>
+              <input
+                className="input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：项目方案.md"
+              />
+            </div>
+            {!doc?.id ? (
+              <div className="field">
+                <label>
+                  从本地文件导入 <span className="hint">支持 .md / .txt / .json / .csv（读取为文本）</span>
+                </label>
+                <input
+                  type="file"
+                  accept=".md,.markdown,.txt,.json,.csv,text/plain,text/markdown"
+                  onChange={(e) => onPickFile(e.target.files?.[0] || null)}
+                />
+              </div>
+            ) : null}
+            <div className="field">
+              <label>
+                内容（Markdown） <span className="hint">{content.length} 字符</span>
+              </label>
+              <textarea
+                className="input doc-editor"
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                placeholder="# 标题&#10;&#10;写项目方案、PRD、技术设计…（支持 Markdown）"
+              />
+            </div>
+            {error ? <div className="config-error show">✗ {error}</div> : null}
+          </>
+        )}
+      </div>
+      <div className="modal-foot">
+        {doc?.id ? (
+          <button className="btn btn-danger-soft" disabled={busy} onClick={() => void remove()}>
+            删除文档
+          </button>
+        ) : (
+          <div className="grow" />
+        )}
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="btn btn-soft" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={busy || loading} onClick={() => void save()}>
+            {busy ? "保存中…" : "保存"}
+          </button>
+        </div>
       </div>
     </Overlay>
   );

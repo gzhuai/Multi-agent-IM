@@ -5,6 +5,7 @@ import { Icon } from "./icons";
 import { useV3Store } from "./store";
 import { useV3Socket } from "./useV3Socket";
 import { channelPreview } from "./preview";
+import type { ChannelDocument } from "./types";
 import { ChatView } from "./ChatView";
 import { RightPanel } from "./RightPanel";
 import { DirectoryView } from "./DirectoryView";
@@ -14,6 +15,7 @@ import {
   ChannelConfigModal,
   CoreConfigModal,
   DirectCreateModal,
+  DocModal,
   GroupCreateModal,
   ModelsModal,
   ProfileModal,
@@ -30,6 +32,7 @@ type ModalState =
   | { kind: "config" }
   | { kind: "models" }
   | { kind: "channels" }
+  | { kind: "doc"; channelId: string; doc: ChannelDocument | null }
   | { kind: "archive"; archive: Archive }
   | null;
 
@@ -196,6 +199,9 @@ export function V3App() {
           <RightPanel
             onOpenProfile={(empId) => setModal({ kind: "profile", empId })}
             onPreviewArchive={(archive) => setModal({ kind: "archive", archive })}
+            onOpenDoc={(doc) => {
+              if (activeChannelId) setModal({ kind: "doc", channelId: activeChannelId, doc });
+            }}
           />
         ) : null}
       </div>
@@ -213,6 +219,9 @@ export function V3App() {
       {modal?.kind === "config" ? <CoreConfigModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "models" ? <ModelsModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "channels" ? <ChannelConfigModal onClose={() => setModal(null)} /> : null}
+      {modal?.kind === "doc" ? (
+        <DocModal channelId={modal.channelId} doc={modal.doc} onClose={() => setModal(null)} />
+      ) : null}
       {modal?.kind === "archive" ? <ArchivePreviewModal archive={modal.archive} onClose={() => setModal(null)} /> : null}
 
       {bootError ? (

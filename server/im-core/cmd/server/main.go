@@ -111,6 +111,8 @@ func main() {
 	configHandler := handler.NewConfigHandler(configSvc)
 	approvalHandler := handler.NewApprovalHandler(adapterSender)
 	opsHandler := handler.NewOpsHandler(adapterSender)
+	documentSvc := service.NewDocumentService(pgStore)
+	documentHandler := handler.NewDocumentHandler(documentSvc)
 
 	// Routes
 	mux := http.NewServeMux()
@@ -147,6 +149,8 @@ func main() {
 	mux.HandleFunc("/api/approvals", approvalHandler.ServeHTTP)
 	mux.HandleFunc("/api/approvals/", approvalHandler.ServeHTTP)
 	mux.HandleFunc("/api/ops/restart-gateway", opsHandler.ServeHTTP)
+	mux.HandleFunc("/api/documents", documentHandler.ServeHTTP)
+	mux.HandleFunc("/api/documents/", documentHandler.ServeHTTP)
 
 	server := &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),

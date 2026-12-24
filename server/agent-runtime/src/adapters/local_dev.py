@@ -26,6 +26,7 @@ from adapters.base import (
     envelope_history,
     envelope_target,
     envelope_text,
+    format_documents_for_prompt,
     register_adapter,
 )
 from adapters.docs import write_role_docs
@@ -128,6 +129,9 @@ class LocalDevAdapter(AgentPlatformAdapter):
         system_prompt = self._load_system_prompt(
             workspace, agent_name, str((envelope.get("to_employee") or {}).get("soul") or ""),
         )
+        docs_block = format_documents_for_prompt(envelope)
+        if docs_block:
+            system_prompt = system_prompt + "\n\n" + docs_block
         messages = envelope_history(envelope)
         if text and (not messages or messages[-1]["content"].split("] ", 1)[-1] != text):
             messages.append({"role": "user", "content": text})

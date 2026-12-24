@@ -111,6 +111,18 @@ type MessageMeta struct {
 	Real           bool             `json:"real,omitempty"`
 }
 
+// ChannelDocument 是项目组文档库 / 共享工作区里的一份文档（群公告文档真实内容）。
+type ChannelDocument struct {
+	ID        string    `json:"id"`
+	ChannelID string    `json:"channel_id"`
+	Name      string    `json:"name"`
+	Content   string    `json:"content,omitempty"`
+	SizeBytes int       `json:"size_bytes"`
+	CreatedBy string    `json:"created_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // Archive 是一次上下文归档（归档即资产：可下载、可复盘）。
 type Archive struct {
 	ID        string    `json:"id"`

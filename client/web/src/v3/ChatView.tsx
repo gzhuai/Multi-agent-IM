@@ -157,7 +157,7 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
 
 export function ChatView({ onOpenProfile, onOpenModels }: Props) {
   const store = useV3Store();
-  const { activeChannelId, channels, employees, settingsByChannel, messagesByChannel, thinking, routeByMessage, approvalsByChannel } = store;
+  const { activeChannelId, channels, employees, settingsByChannel, messagesByChannel, thinking, routeByMessage, approvalsByChannel, documentsByChannel } = store;
   const channel = channels.find((c) => c.id === activeChannelId) || null;
   const settings = activeChannelId ? settingsByChannel[activeChannelId] : undefined;
   const messages = activeChannelId ? messagesByChannel[activeChannelId] ?? [] : [];
@@ -316,7 +316,7 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
   };
 
   const ann = settings?.announcement;
-  const annDocs = ann?.docs?.length ?? 0;
+  const annDocs = documentsByChannel[channel.id]?.length ?? ann?.docs?.length ?? 0;
 
   return (
     <section className="main panel" id="main-panel">

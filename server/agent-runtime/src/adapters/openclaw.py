@@ -37,6 +37,7 @@ from adapters.base import (
     envelope_history,
     envelope_target,
     envelope_text,
+    format_documents_for_prompt,
     register_adapter,
 )
 from adapters.docs import write_role_docs
@@ -363,6 +364,9 @@ class OpenClawAdapter(AgentPlatformAdapter):
         lines: list[str] = []
         if soul:
             lines.append(f"（你的身份设定，回复时请保持这个角色：{soul}）")
+        docs_block = format_documents_for_prompt(envelope)
+        if docs_block:
+            lines.append(docs_block)
         history = envelope_history(envelope)[-4:]
         if history:
             lines.append("（最近对话，供参考）")

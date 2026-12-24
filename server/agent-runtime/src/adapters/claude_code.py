@@ -29,6 +29,7 @@ from adapters.base import (
     envelope_channel,
     envelope_target,
     envelope_text,
+    format_documents_for_prompt,
     register_adapter,
 )
 from adapters.docs import write_role_docs
@@ -234,6 +235,9 @@ class ClaudeCodeAdapter(AgentPlatformAdapter):
         text = envelope_text(envelope)
         sender = str((envelope.get("from") or {}).get("name") or "")
         lines = []
+        docs_block = format_documents_for_prompt(envelope)
+        if docs_block:
+            lines.append(docs_block)
         if sender:
             lines.append(f"（来自 {sender} 的任务）")
         lines.append(text or "（空消息）")

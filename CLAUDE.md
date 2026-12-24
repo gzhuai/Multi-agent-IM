@@ -54,7 +54,7 @@ Multi-agent-IM/
 > 一键启动：`bash scripts/run-v3.sh` → http://localhost:5173 （登录 dev / dev123456；种子：绘本相册项目 / 群主辛西亚 / Claude Code 工人）。
 > 现状：平台内核（Go im-core）、v3 前端（client/web/src/v3）、Adapter Host（agent-runtime /adapters/*）、API Gateway（JWT）、
 > Claude Code 工人（真实本机 claude CLI，执行前需人类审批）、Hermes 员工（真实本机 hermes CLI v0.18.0，一员工一 profile 隔离）、OpenClaw 员工（真实本机 openclaw CLI 2026.7.1，一员工一隔离 agent）、local_dev（DeepSeek 替身，种子员工用信封 soul 兜底）已真连；
-> Codex 适配器已接入（CLI 0.180.0，provider 网络恢复后可真机联调）；审批记录 DB 持久化（approvals 表，重启遗留 pending 标 timeout）；成员状态持久化到 agents.status。审批已支持 GET /api/approvals 刷新恢复；私聊 + 未读数已实现（`POST /api/channels/direct`、`unread_count`、`/read`）；频道列表返回最新消息预览；办公室「渠道配置」读取真实渠道模板、「重启网关」调用 Adapter Host 重载适配器、「定时任务」实时展示督促巡检状态。
+> Codex 适配器已接入（CLI 0.180.0，provider 网络恢复后可真机联调）；审批记录 DB 持久化（approvals 表，重启遗留 pending 标 timeout）；成员状态持久化到 agents.status。审批已支持 GET /api/approvals 刷新恢复；私聊 + 未读数已实现（`POST /api/channels/direct`、`unread_count`、`/read`）；频道列表返回最新消息预览；办公室「渠道配置」读取真实渠道模板、「重启网关」调用 Adapter Host 重载适配器、「定时任务」实时展示督促巡检状态；项目组文档库已可用（新建/编辑/上传文档，自动注入员工对话上下文）。
 
 ---
 

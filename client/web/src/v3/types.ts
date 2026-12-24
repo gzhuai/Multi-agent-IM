@@ -114,6 +114,17 @@ export interface ChatMessage {
   created_at?: string;
 }
 
+export interface ChannelDocument {
+  id: string;
+  channel_id: string;
+  name: string;
+  content?: string;
+  size_bytes: number;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface Archive {
   id: string;
   channel_id: string;
