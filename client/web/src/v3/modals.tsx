@@ -1045,3 +1045,56 @@ export function DirectCreateModal({ onClose }: { onClose: () => void }) {
     </Overlay>
   );
 }
+
+// ── 渠道配置 ─────────────────────────────────────────────────────────────────
+
+export function ChannelConfigModal({ onClose }: { onClose: () => void }) {
+  const store = useV3Store();
+  const channels = store.templates.filter((t) => t.kind === "channel");
+  const countFor = (name: string) =>
+    store.employees.filter((e) => (e.placement?.channels || []).includes(name)).length;
+  return (
+    <Overlay onClose={onClose}>
+      <ModalHead
+        icon="share"
+        title="渠道配置模板库"
+        sub="平台统一管理渠道模板；员工可同时挂多个渠道（内部 IM / 飞书 / 钉钉…）"
+        onClose={onClose}
+      />
+      <div className="modal-body">
+        <div className="doc-list" style={{ marginTop: 0 }}>
+          {channels.length === 0 ? (
+            <div className="side-panel-tip">渠道模板库为空（可执行 migrations 里的种子 SQL 初始化）。</div>
+          ) : (
+            channels.map((t) => (
+              <div key={t.id} className="doc-item" style={{ cursor: "default" }}>
+                <span className="d-ico">
+                  <Icon name="share" />
+                </span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 800, fontSize: 12.5 }}>
+                    {t.name}{" "}
+                    <span style={{ fontWeight: 500, color: "var(--muted)", fontSize: 11 }}>
+                      · {t.provider || "—"}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}>{t.note || ""}</div>
+                </div>
+                <span className="d-size">{countFor(t.name)} 位员工</span>
+              </div>
+            ))
+          )}
+        </div>
+        <div className="side-panel-tip" style={{ marginTop: 10 }}>
+          员工安置时按所选渠道下发（当前内部 IM 已接通；飞书 / 钉钉为外部渠道共存配置）。
+        </div>
+      </div>
+      <div className="modal-foot">
+        <div className="grow" />
+        <button className="btn btn-primary" onClick={onClose}>
+          关闭
+        </button>
+      </div>
+    </Overlay>
+  );
+}

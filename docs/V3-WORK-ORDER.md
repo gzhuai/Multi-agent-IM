@@ -317,9 +317,12 @@ class AgentPlatformAdapter(Protocol):
 
 | 2026-12-24 | **P2 审批列表恢复 + 私聊 + 未读数** | 审批：`ApprovalBroker.list_pending()` + Adapter Host `GET /approvals` + im-core `GET /api/approvals?channel_id=` + 前端 `refreshChannelData` 拉取（刷新后恢复审批卡片）。私聊：`POST /api/channels/direct`（`GetOrCreateDirectWithAgent` 幂等查找/创建 direct 频道，名称=员工名），`deploy/migrations/03-unread.sql`（`channel_reads` 表）+ `GET /api/channels` 返回 `unread_count` + `POST /api/channels/{id}/read`；前端左侧拆「项目组 / 私聊」两段、新增「发起私聊」弹窗与未读红点，进入频道 / 当前频道收到员工消息自动已读。真机验证：创建辛西亚私聊（幂等）→ WS 无 @ 消息直连路由 → 回复「收到」→ unread=1 → mark read → 0；Hermes 挂起审批 → GET /api/approvals 能看到 → 拒绝后清空。测试：Python **206 passed, 6 skipped**、Go im-core **137 PASS**、Web 7 passed |
 
+| 2026-12-24 | **P2 收尾：频道列表最新消息预览 + 渠道配置弹窗** | `GET /api/channels` 增加 `last_message / last_message_sender_type / last_message_sender_id / last_message_at`（LATERAL 取最新非系统消息，按最新消息时间排序）；前端 `channelPreview` 统一预览逻辑（已加载消息优先、否则用列表字段）；龙虾办公室「渠道配置」由占位提示改为真实弹窗（展示 `config_templates kind=channel` 模板 + 各渠道员工数）。测试：Web **10 passed**；Go 137 PASS；Python 206 passed,6 skipped |
+
 **联调后待办（v3.1）**：
 - [x] 审批往返（v3.1 完成，见上）
 - [x] 审批列表刷新恢复 + 私聊 + 未读数（v3.1 完成，见上）
+- [x] 频道列表最新消息预览 + 渠道配置弹窗（v3.1 完成，见上）
 - [x] Hermes 适配器（v3.1 完成，见上；支持多员工）
 - [x] OpenClaw 真实联调（v3.1 完成，见上；支持多员工）
 - [ ] Codex 适配器

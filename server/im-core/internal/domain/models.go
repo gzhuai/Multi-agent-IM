@@ -36,8 +36,12 @@ type Channel struct {
 	Type           string    `json:"type"` // direct, group, department, project
 	IsAgentChannel bool      `json:"is_agent_channel"`
 	CreatedBy      string    `json:"created_by"`
-	CreatedAt      time.Time `json:"created_at"`
-	UnreadCount    int       `json:"unread_count,omitempty"`
+	CreatedAt             time.Time `json:"created_at"`
+	UnreadCount           int       `json:"unread_count,omitempty"`
+	LastMessage           string    `json:"last_message,omitempty"`
+	LastMessageSenderType string    `json:"last_message_sender_type,omitempty"`
+	LastMessageSenderID   string    `json:"last_message_sender_id,omitempty"`
+	LastMessageAt         time.Time `json:"last_message_at,omitempty"`
 }
 
 // ChannelMember represents a member of a channel.

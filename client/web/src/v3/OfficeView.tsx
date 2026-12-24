@@ -8,6 +8,7 @@ import type { Employee } from "./types";
 interface Props {
   onOpenConfig: () => void;
   onOpenModels: () => void;
+  onOpenChannels: () => void;
   onOpenProfile: (empId: string) => void;
 }
 
@@ -74,7 +75,7 @@ function Zone({ title, icon, desc, list, cls, activityOf, onOpenProfile }: ZoneP
   );
 }
 
-export function OfficeView({ onOpenConfig, onOpenModels, onOpenProfile }: Props) {
+export function OfficeView({ onOpenConfig, onOpenModels, onOpenChannels, onOpenProfile }: Props) {
   const { employees, agentActivity, feed, showToast } = useV3Store();
 
   const stateOf = (emp: Employee): string => agentActivity[emp.id]?.state || "idle";
@@ -188,7 +189,7 @@ export function OfficeView({ onOpenConfig, onOpenModels, onOpenProfile }: Props)
                   <button className="ops-btn" onClick={onOpenModels}>
                     <Icon name="layers" /> 模型配置
                   </button>
-                  <button className="ops-btn" onClick={() => showToast("渠道配置待后续版本")}>
+                  <button className="ops-btn" onClick={onOpenChannels}>
                     <Icon name="share" /> 渠道配置
                   </button>
                 </div>

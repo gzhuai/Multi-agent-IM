@@ -4,12 +4,14 @@ import { useEffect, useState } from "react";
 import { Icon } from "./icons";
 import { useV3Store } from "./store";
 import { useV3Socket } from "./useV3Socket";
+import { channelPreview } from "./preview";
 import { ChatView } from "./ChatView";
 import { RightPanel } from "./RightPanel";
 import { DirectoryView } from "./DirectoryView";
 import { OfficeView } from "./OfficeView";
 import {
   ArchivePreviewModal,
+  ChannelConfigModal,
   CoreConfigModal,
   DirectCreateModal,
   GroupCreateModal,
@@ -27,6 +29,7 @@ type ModalState =
   | { kind: "dm" }
   | { kind: "config" }
   | { kind: "models" }
+  | { kind: "channels" }
   | { kind: "archive"; archive: Archive }
   | null;
 
@@ -61,19 +64,7 @@ export function V3App() {
   const renderChannelItem = (c: (typeof channels)[number]) => {
     const st = settingsByChannel[c.id];
     const owner = employees.find((e) => e.id === st?.owner_id);
-    const list = messagesByChannel[c.id] || [];
-    const last = [...list].reverse().find((m) => m.sender_type !== "system") || list.slice(-1)[0];
-    const preview = last
-      ? `${
-          last.sender_type === "agent"
-            ? last.sender_name || "员工"
-            : last.sender_type === "human"
-              ? "你"
-              : "系统"
-        }：${last.content}`
-      : c.type === "direct"
-        ? "私聊 · 直接对话"
-        : "暂无消息";
+    const preview = channelPreview(c, employees, messagesByChannel[c.id] || []);
     const unread = c.unread_count ?? 0;
     return (
       <div
@@ -197,6 +188,7 @@ export function V3App() {
             onOpenProfile={(empId) => setModal({ kind: "profile", empId })}
             onOpenConfig={() => setModal({ kind: "config" })}
             onOpenModels={() => setModal({ kind: "models" })}
+            onOpenChannels={() => setModal({ kind: "channels" })}
           />
         )}
 
@@ -220,6 +212,7 @@ export function V3App() {
       {modal?.kind === "dm" ? <DirectCreateModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "config" ? <CoreConfigModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "models" ? <ModelsModal onClose={() => setModal(null)} /> : null}
+      {modal?.kind === "channels" ? <ChannelConfigModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "archive" ? <ArchivePreviewModal archive={modal.archive} onClose={() => setModal(null)} /> : null}
 
       {bootError ? (

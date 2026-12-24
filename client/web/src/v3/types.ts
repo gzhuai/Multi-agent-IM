@@ -44,6 +44,10 @@ export interface Channel {
   created_by?: string;
   created_at?: string;
   unread_count?: number;
+  last_message?: string;
+  last_message_sender_type?: string;
+  last_message_sender_id?: string;
+  last_message_at?: string;
 }
 
 export interface ChannelMember {

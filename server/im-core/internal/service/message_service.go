@@ -225,12 +225,22 @@ func (s *MessageService) ListChannels(ctx context.Context, userID string) ([]dom
 		          WHERE m.channel_id = c.id
 		            AND m.sender_type <> 'system'
 		            AND m.sender_id <> $1::uuid
-		            AND m.created_at > COALESCE(cr.last_read_at, c.created_at))::int AS unread_count
+		            AND m.created_at > COALESCE(cr.last_read_at, c.created_at))::int AS unread_count,
+		        COALESCE(lm.body, '') AS last_message,
+		        COALESCE(lm.sender_type, '') AS last_sender_type,
+		        COALESCE(lm.sender_id::text, '') AS last_sender_id,
+		        COALESCE(lm.created_at, c.created_at) AS last_message_at
 		 FROM channels c
 		 INNER JOIN channel_members cm ON cm.channel_id = c.id
 		 LEFT JOIN channel_reads cr ON cr.channel_id = c.id AND cr.user_id = $1::uuid
+		 LEFT JOIN LATERAL (
+		     SELECT m.content->>'body' AS body, m.sender_type, m.sender_id, m.created_at
+		     FROM messages m
+		     WHERE m.channel_id = c.id AND m.sender_type <> 'system'
+		     ORDER BY m.created_at DESC LIMIT 1
+		 ) lm ON TRUE
 		 WHERE cm.member_id = $1
-		 ORDER BY c.created_at DESC`,
+		 ORDER BY COALESCE(lm.created_at, c.created_at) DESC`,
 		userID,
 	)
 	if err != nil {
@@ -242,7 +252,8 @@ func (s *MessageService) ListChannels(ctx context.Context, userID string) ([]dom
 	for rows.Next() {
 		var ch domain.Channel
 		if err := rows.Scan(&ch.ID, &ch.OrganizationID, &ch.Name, &ch.Type,
-			&ch.IsAgentChannel, &ch.CreatedBy, &ch.CreatedAt, &ch.UnreadCount); err != nil {
+			&ch.IsAgentChannel, &ch.CreatedBy, &ch.CreatedAt, &ch.UnreadCount,
+			&ch.LastMessage, &ch.LastMessageSenderType, &ch.LastMessageSenderID, &ch.LastMessageAt); err != nil {
 			return nil, fmt.Errorf("scan channel: %w", err)
 		}
 		channels = append(channels, ch)
