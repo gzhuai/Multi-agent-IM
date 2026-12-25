@@ -1255,3 +1255,111 @@ export function DocModal({
     </Overlay>
   );
 }
+
+// ── 发起评审工作流 ───────────────────────────────────────────────────────────
+
+export function ReviewStartModal({ channelId, onClose }: { channelId: string; onClose: () => void }) {
+  const store = useV3Store();
+  const docs = store.documentsByChannel[channelId] ?? [];
+  const candidates = store.employees.filter((e) => !!e.placement && e.placement.status !== "offline");
+  const [docId, setDocId] = useState(docs[0]?.id || "");
+  const [authorId, setAuthorId] = useState(candidates[0]?.id || "");
+  const [reviewerId, setReviewerId] = useState(
+    candidates.find((e) => e.id !== (candidates[0]?.id || ""))?.id || "",
+  );
+  const [maxRounds, setMaxRounds] = useState(2);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const pickAuthor = (id: string) => {
+    setAuthorId(id);
+    if (reviewerId === id) {
+      const alt = candidates.find((e) => e.id !== id);
+      setReviewerId(alt?.id || "");
+    }
+  };
+
+  const submit = async () => {
+    if (!docId) return setError("请选择要评审的文档");
+    if (!authorId || !reviewerId) return setError("请选择作者和评审官");
+    if (authorId === reviewerId) return setError("作者和评审官不能是同一个员工");
+    setBusy(true);
+    setError("");
+    try {
+      await api.reviews.start({ channel_id: channelId, document_id: docId, author_id: authorId, reviewer_id: reviewerId, max_rounds: maxRounds });
+      await store.refreshChannelData(channelId);
+      store.showToast("评审工作流已启动，进度会显示在频道里");
+      onClose();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Overlay onClose={onClose}>
+      <ModalHead
+        icon="zap"
+        title="发起方案评审"
+        sub="固定工作流：评审官读冻结版本 → VERDICT → 必改则转作者修订 → 复审 → 通过 / 升级人类"
+        onClose={onClose}
+      />
+      <div className="modal-body">
+        <div className="field">
+          <label>评审文档</label>
+          <select className="select" value={docId} onChange={(e) => setDocId(e.target.value)}>
+            {docs.length === 0 ? <option value="">（当前频道还没有文档）</option> : null}
+            {docs.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name} · {d.size_bytes} B
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>
+            作者 <span className="hint">收到必改项后负责修订文档</span>
+          </label>
+          <select className="select" value={authorId} onChange={(e) => pickAuthor(e.target.value)}>
+            {candidates.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.name} · {platformInfo(e.platform).name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>
+            评审官 <span className="hint">建议与作者不同平台/模型族以保证独立性</span>
+          </label>
+          <select className="select" value={reviewerId} onChange={(e) => setReviewerId(e.target.value)}>
+            {candidates.filter((e) => e.id !== authorId).map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.name} · {platformInfo(e.platform).name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>最多评审轮次</label>
+          <select className="select" value={maxRounds} onChange={(e) => setMaxRounds(Number(e.target.value))}>
+            <option value={1}>1 轮（评审一次，未通过即升级人工）</option>
+            <option value={2}>2 轮（评审 → 修订 → 复审）</option>
+            <option value={3}>3 轮</option>
+          </select>
+        </div>
+        {error ? <div className="config-error show">✗ {error}</div> : null}
+      </div>
+      <div className="modal-foot">
+        <div className="grow">工作流进度与评审意见会实时显示在频道里。</div>
+        <button className="btn btn-soft" onClick={onClose}>
+          取消
+        </button>
+        <button className="btn btn-primary" disabled={busy} onClick={() => void submit()}>
+          {busy ? "启动中…" : "启动评审"}
+        </button>
+      </div>
+    </Overlay>
+  );
+}

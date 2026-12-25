@@ -15,6 +15,7 @@
 | **JWT 鉴权（v3.1）** | ✅ 真实可用 | 前端经 Vite 代理走 API Gateway（:3000）JWT；Gateway 覆盖伪造身份头；未登录 401，登录页 dev / dev123456 |
 | 前端（消息 / 通讯录 / 安置向导 / 身份名片 / 龙虾办公室 / 核心配置） | ✅ 真实可用 | `client/web` React，`src/v3/` 下；build 全绿 |
 | **文档库 / 共享工作区（v3.1）** | ✅ 真实可用 | `documents` 表（`05-documents.sql`，含 3 篇种子文档）+ `GET/POST /api/documents`、`GET/PUT/DELETE /api/documents/{id}`；右侧群公告「文档库」新建/编辑/上传 .md/.txt/删除；文档内容自动注入每次对话的 `context.documents`（所有适配器 prompt 可见） |
+| **评审工作流（v3.1）** | ✅ 真实可用 | `06-review-workflow.sql`（`document_versions` / `review_workflows` / `document_reviews`）+ `ReviewWorkflowService`：`评审官读冻结版本 → VERDICT: PASS/REVISE → 必改则转作者修订成新版本 → 复审 → 通过/达最大轮次升级人类`；适配器 `context.review` 注入完整文档（≤60k 字符）；前端文档库「发起评审」弹窗 + 评审工作流列表；真机试跑见下 |
 | **Claude Code** 员工 | ✅ **真连上** | `claude_code` 适配器调本机 `claude` CLI（headless），真实执行、真实计费/turns |
 | **local_dev** 员工（本地替身） | ✅ 真实运行 | DeepSeek API 真实生成回复（**不是** OpenClaw/Hermes）；仅对话+人格，无工具 |
 | **OpenClaw（v3.1）** | ✅ **真连上（可多员工）** | `openclaw` 适配器（CLI 模式）：provision 调 `openclaw agents add <id> --non-interactive --workspace <dir>` 创建隔离 agent（独立 workspace/agentDir/sessions/auth，`~/.openclaw/agents/<id>`），并用 `openclaw models --agent <id> auth paste-api-key` 写该 agent 的 DeepSeek 鉴权；send 用 `openclaw agent --local --agent <id> --message <prompt> --json`；默认执行前需人类审批 |
@@ -175,6 +176,9 @@ POST   /api/ops/restart-gateway     重载 Adapter Host 适配器（办公室「
 GET    /api/documents?channel_id=   列出频道文档（含内容）
 POST   /api/documents               {channel_id,name,content} 新建文档
 GET/PUT/DELETE /api/documents/{id}  读取 / 更新 / 删除文档
+POST   /api/reviews                启动方案评审 {"channel_id","document_id","author_id","reviewer_id","max_rounds"}
+GET    /api/reviews?channel_id=    列出频道评审工作流
+GET    /api/reviews/{id}           单个工作流详情（含评审记录）
 ```
 
 **Reset 数据**（清空库重新初始化）：
@@ -247,7 +251,7 @@ cd server/api-gateway && go test ./... -count=1 && go vet ./...
 
 # Python（agent-runtime）
 cd server/agent-runtime && python -m pytest tests/ -q
-# 预期：215 passed, 6 skipped
+# 预期：217 passed, 6 skipped
 
 # 前端
 cd client/web && npm test && npm run build
@@ -268,6 +272,7 @@ cd client/web && npm test && npm run build
 8. **local_dev 无工具调用/技能**：只有对话人格 + 上下文（最近消息），不等同于 OpenClaw/Hermes 的完整员工
 
 9. **成员状态持久化（v3.1）**：事件桥把 `thinking/tool_executing/approval_needed/agent_done` 映射为 `THINKING/WORKING/WAITING/IDLE` 写回 `agents.status`；前端刷新后以员工状态兜底显示（实时仍优先 agent_event）。
+10. **评审工作流限制（v3.1）**：同一频道同时只消费最新活跃工作流（`FindActiveReviewWorkflow`）；平台发起的工作流任务带 `context.review.auto_approve=true`，跳过适配器级人工审批（文档评审/修订属低风险自动任务；普通用户消息仍走审批）；评审官回复直接以 agent 消息形式可见，结构化结论另存 `document_reviews`。
 
 ---
 

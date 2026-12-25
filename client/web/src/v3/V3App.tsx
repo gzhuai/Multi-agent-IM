@@ -19,6 +19,7 @@ import {
   GroupCreateModal,
   ModelsModal,
   ProfileModal,
+  ReviewStartModal,
   WizardModal,
 } from "./modals";
 import type { Archive } from "./types";
@@ -33,6 +34,7 @@ type ModalState =
   | { kind: "models" }
   | { kind: "channels" }
   | { kind: "doc"; channelId: string; doc: ChannelDocument | null }
+  | { kind: "review"; channelId: string }
   | { kind: "archive"; archive: Archive }
   | null;
 
@@ -202,6 +204,9 @@ export function V3App() {
             onOpenDoc={(doc) => {
               if (activeChannelId) setModal({ kind: "doc", channelId: activeChannelId, doc });
             }}
+            onStartReview={() => {
+              if (activeChannelId) setModal({ kind: "review", channelId: activeChannelId });
+            }}
           />
         ) : null}
       </div>
@@ -221,6 +226,9 @@ export function V3App() {
       {modal?.kind === "channels" ? <ChannelConfigModal onClose={() => setModal(null)} /> : null}
       {modal?.kind === "doc" ? (
         <DocModal channelId={modal.channelId} doc={modal.doc} onClose={() => setModal(null)} />
+      ) : null}
+      {modal?.kind === "review" ? (
+        <ReviewStartModal channelId={modal.channelId} onClose={() => setModal(null)} />
       ) : null}
       {modal?.kind === "archive" ? <ArchivePreviewModal archive={modal.archive} onClose={() => setModal(null)} /> : null}
 

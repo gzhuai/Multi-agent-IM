@@ -48,10 +48,10 @@ function Chips({ chips }: { chips?: MessageChip[] }) {
             </div>
           );
         }
-        if (c.type === "nudge") {
+        if (c.type === "nudge" || c.type === "workflow") {
           return (
             <div key={i} className="relay-chip">
-              <b>督促</b> · {c.text}
+              <b>{c.type === "nudge" ? "督促" : "评审工作流"}</b> · {c.text}
             </div>
           );
         }

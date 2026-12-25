@@ -209,6 +209,36 @@ def format_documents_for_prompt(envelope: dict[str, Any], max_chars: int = 4000)
     return "\n".join(parts)
 
 
+def review_auto_approve(envelope: dict[str, Any]) -> bool:
+    """工作流自动任务（context.review.auto_approve=true）由平台发起，跳过适配器级人工审批。"""
+    review = (envelope.get("context") or {}).get("review")
+    return bool(isinstance(review, dict) and review.get("auto_approve"))
+
+
+def format_review_for_prompt(envelope: dict[str, Any], max_chars: int = 60000) -> str:
+    """评审工作流材料：context.review（完整文档全文 / 上一轮评审 / 轮次）。"""
+    review = (envelope.get("context") or {}).get("review")
+    if not isinstance(review, dict):
+        return ""
+    parts: list[str] = ["（评审工作流材料）"]
+    kind = str(review.get("kind") or "").strip()
+    if kind:
+        parts.append("任务类型：" + kind)
+    name = str(review.get("document_name") or "").strip()
+    version = review.get("version")
+    round_no = review.get("round")
+    max_rounds = review.get("max_rounds")
+    if name:
+        parts.append(f"文档：{name}（v{version}；第 {round_no}/{max_rounds} 轮）")
+    prev = str(review.get("previous_review") or "").strip()
+    if prev:
+        parts.append("上一轮评审意见：\n" + prev[:12000])
+    content = str(review.get("document_content") or "").strip()
+    if content:
+        parts.append("文档全文：\n" + content[:max_chars])
+    return "\n".join(parts)
+
+
 def envelope_chain_meta(envelope: dict[str, Any]) -> dict[str, Any]:
     """取出信封上的接力链信息，写入回复 meta 供 im-core 继续接力/防环。"""
     chain = envelope.get("chain") or {}

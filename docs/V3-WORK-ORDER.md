@@ -325,12 +325,15 @@ class AgentPlatformAdapter(Protocol):
 
 | 2026-12-24 | **P2 资产层起步：项目组文档库 / 共享工作区** | 新增 `deploy/migrations/05-documents.sql`（`documents` 表 + 绘本相册项目 3 篇种子文档）；im-core `DocumentService` + `PostgreSQL` 仓储 + `DocumentHandler`（`GET/POST /api/documents`、`GET/PUT/DELETE /api/documents/{id}`）；dispatch 信封 `context.documents` 注入（最多 6 篇 / 单篇 2000 字 / 总计 8000 字），local_dev / Claude Code / Hermes / OpenClaw / Codex prompt 均拼接项目文档；前端右侧「群公告 · 文档库」支持新建、编辑、上传 .md/.txt、删除；`ChatView` 公告条文档数改为真实文档数。真机验证：3 篇种子文档 → 新建/更新/读取/删除 → @辛西亚「根据 PRD.md 总结核心功能」回复命中 PRD 内容（上传照片/语音、生成故事与配图、导出 PDF） |
 
+| 2026-12-25 | **P2 评审工作流（平台内自治评审闭环）** | 新增 `06-review-workflow.sql`（文档版本 / 评审工作流 / 评审记录三表）+ `ReviewWorkflowService`（`StartReview` / `HandleAgentReply` / `Get` / `List`；解析 `VERDICT: PASS/REVISE` 与 `## 必改项`，漏写 VERDICT 但有必改项视为 REVISE）；`V3Dispatcher.SendReviewTask` 通过 `context.review` 注入完整文档（≤60k 字符，适配器 `format_review_for_prompt`），`auto_approve` 仅用于平台工作流任务；Ingest 复合 followup：工作流优先消费评审官/作者回复，否则走原 @ 接力；API `POST/GET /api/reviews`、`GET /api/reviews/{id}`；前端文档库「发起评审」弹窗（选文档/作者/评审官/轮次）+ 右侧评审工作流状态列表 + 频道系统消息进度。真机验证：① 短方案 2 轮全自动：赫尔墨斯评审 REVISE 3 条 → 奥丁修订 v2 → 复审 → 达最大轮次升级人类；② 造人法 v0.3 真实评审：新建「数字员工造人法评审」项目组 + 「评审官」Hermes 员工，导入 24,750B 文档，1 轮评审约 84s 输出 1,946 字评审（VERDICT: REVISE，3 条必改项）并升级人类。测试：Go im-core **151 PASS**、Python **217 passed, 6 skipped**、Web 10 passed |
+
 **联调后待办（v3.1）**：
 - [x] 审批往返（v3.1 完成，见上）
 - [x] 审批列表刷新恢复 + 私聊 + 未读数（v3.1 完成，见上）
 - [x] 频道列表最新消息预览 + 渠道配置弹窗（v3.1 完成，见上）
 - [x] 办公室重启网关 / 定时任务做实（v3.1 完成，见上）
 - [x] 文档库 / 共享工作区（v3.1 完成，见上；资产层起步）
+- [x] 评审工作流（v3.1 完成，见上；平台内自治评审闭环）
 - [x] Hermes 适配器（v3.1 完成，见上；支持多员工）
 - [x] OpenClaw 真实联调（v3.1 完成，见上；支持多员工）
 - [x] Codex 适配器（v3.1 完成；真机 E2E 待 provider 恢复）

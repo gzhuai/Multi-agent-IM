@@ -4,13 +4,22 @@ import { Icon } from "./icons";
 import { PlatformBadge, STATUS_LABELS, avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
 import { useV3Store } from "./store";
 import { api, errText } from "./api";
-import type { Archive, ChannelDocument, Employee } from "./types";
+import type { Archive, ChannelDocument, Employee, ReviewWorkflow } from "./types";
 
 interface Props {
   onOpenProfile: (empId: string) => void;
   onPreviewArchive: (arc: Archive) => void;
   onOpenDoc: (doc: ChannelDocument | null) => void;
+  onStartReview: () => void;
 }
+
+const WF_STATUS: Record<string, string> = {
+  reviewing: "评审中",
+  revising: "作者修改中",
+  passed: "已通过",
+  escalated: "待人工决策",
+  cancelled: "已取消",
+};
 
 const TABS: Array<{ key: "announce" | "members" | "feed"; label: string }> = [
   { key: "announce", label: "公告" },
@@ -18,7 +27,7 @@ const TABS: Array<{ key: "announce" | "members" | "feed"; label: string }> = [
   { key: "feed", label: "动态" },
 ];
 
-export function RightPanel({ onOpenProfile, onPreviewArchive, onOpenDoc }: Props) {
+export function RightPanel({ onOpenProfile, onPreviewArchive, onOpenDoc, onStartReview }: Props) {
   const store = useV3Store();
   const {
     activeChannelId,
@@ -26,6 +35,7 @@ export function RightPanel({ onOpenProfile, onPreviewArchive, onOpenDoc }: Props
     settingsByChannel,
     archivesByChannel,
     documentsByChannel,
+    reviewsByChannel,
     membersByChannel,
     employees,
     feed,
@@ -38,6 +48,7 @@ export function RightPanel({ onOpenProfile, onPreviewArchive, onOpenDoc }: Props
   const settings = settingsByChannel[activeChannelId];
   const archives = archivesByChannel[activeChannelId] ?? [];
   const docs = documentsByChannel[activeChannelId] ?? [];
+  const workflows: ReviewWorkflow[] = reviewsByChannel[activeChannelId] ?? [];
   const members = membersByChannel[activeChannelId] ?? [];
   const fmtBytes = (n: number) => (n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`);
   const isDirect = channel.type === "direct";
@@ -94,14 +105,19 @@ export function RightPanel({ onOpenProfile, onPreviewArchive, onOpenDoc }: Props
               <div className="card">
                 <div className="card-title">
                   <Icon name="pin" /> 群公告 · 文档库
-                  <button
-                    className="ctx-btn"
-                    style={{ marginLeft: "auto" }}
-                    onClick={() => onOpenDoc(null)}
-                    title="新建文档"
-                  >
-                    <Icon name="plus" /> 新建
-                  </button>
+                  <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                    <button className="ctx-btn" onClick={() => onOpenDoc(null)} title="新建文档">
+                      <Icon name="plus" /> 新建
+                    </button>
+                    <button
+                      className="ctx-btn"
+                      onClick={onStartReview}
+                      disabled={docs.length === 0}
+                      title="对选中文档发起「评审官 → 作者修订 → 复审」工作流"
+                    >
+                      <Icon name="zap" /> 发起评审
+                    </button>
+                  </span>
                 </div>
                 <div className="ann-card-body">
                   {ann?.title || "共享工作区 · 所有员工可见"}
@@ -137,6 +153,43 @@ export function RightPanel({ onOpenProfile, onPreviewArchive, onOpenDoc }: Props
                   文档会自动作为群公告上下文注入员工的每次对话。
                 </div>
               </div>
+
+              {workflows.length > 0 ? (
+                <div className="card">
+                  <div className="card-title">
+                    <Icon name="zap" /> 评审工作流 · {workflows.length}
+                  </div>
+                  {workflows.slice(0, 6).map((w) => {
+                    const author = employees.find((e) => e.id === w.author_id);
+                    const reviewer = employees.find((e) => e.id === w.reviewer_id);
+                    const tone =
+                      w.status === "passed"
+                        ? "ok"
+                        : w.status === "escalated"
+                          ? "hot"
+                          : w.status === "reviewing" || w.status === "revising"
+                            ? "warn"
+                            : "";
+                    return (
+                      <div key={w.id} className="doc-item" style={{ cursor: "default", marginTop: 6 }}>
+                        <span className="d-ico">
+                          <Icon name="zap" />
+                        </span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 800, fontSize: 12 }}>
+                            《{w.document_name}》 v{w.current_version} · 第 {w.round}/{w.max_rounds} 轮
+                          </div>
+                          <div style={{ fontSize: 10.5, color: "var(--muted)" }}>
+                            {author?.name || w.author_id.slice(0, 6)} → {reviewer?.name || w.reviewer_id.slice(0, 6)}
+                          </div>
+                        </div>
+                        <span className={`fdot ${tone}`} />
+                        <span style={{ fontSize: 11, fontWeight: 700 }}>{WF_STATUS[w.status] || w.status}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               <div className="card">
                 <div className="card-title">

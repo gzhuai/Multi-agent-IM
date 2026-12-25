@@ -111,6 +111,49 @@ type MessageMeta struct {
 	Real           bool             `json:"real,omitempty"`
 }
 
+// DocumentVersion 是文档库的一次版本快照（评审工作流冻结用）。
+type DocumentVersion struct {
+	ID         string    `json:"id,omitempty"`
+	DocumentID string    `json:"document_id"`
+	Version    int       `json:"version"`
+	Content    string    `json:"content,omitempty"`
+	SizeBytes  int       `json:"size_bytes"`
+	CreatedBy  string    `json:"created_by,omitempty"`
+	Note       string    `json:"note,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ReviewWorkflow 是一轮「方案评审」工作流（作者→评审官→改稿→复审→通过/升级）。
+type ReviewWorkflow struct {
+	ID             string           `json:"id"`
+	ChannelID      string           `json:"channel_id"`
+	DocumentID     string           `json:"document_id"`
+	DocumentName   string           `json:"document_name"`
+	AuthorID       string           `json:"author_id"`
+	ReviewerID     string           `json:"reviewer_id"`
+	Status         string           `json:"status"` // reviewing | revising | passed | escalated | cancelled
+	Round          int              `json:"round"`
+	MaxRounds      int              `json:"max_rounds"`
+	CurrentVersion int              `json:"current_version"`
+	CreatedBy      string           `json:"created_by,omitempty"`
+	CreatedAt      time.Time        `json:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at"`
+	Reviews        []DocumentReview `json:"reviews,omitempty"`
+}
+
+// DocumentReview 是一次评审记录（评审官对某一版文档的结论）。
+type DocumentReview struct {
+	ID         string    `json:"id,omitempty"`
+	WorkflowID string    `json:"workflow_id"`
+	DocumentID string    `json:"document_id"`
+	Version    int       `json:"version"`
+	ReviewerID string    `json:"reviewer_id"`
+	Verdict    string    `json:"verdict"` // pass | revise | unknown
+	MustFix    []string  `json:"must_fix"`
+	Body       string    `json:"body"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
 // ChannelDocument 是项目组文档库 / 共享工作区里的一份文档（群公告文档真实内容）。
 type ChannelDocument struct {
 	ID        string    `json:"id"`

@@ -38,7 +38,9 @@ from adapters.base import (
     envelope_target,
     envelope_text,
     format_documents_for_prompt,
+    format_review_for_prompt,
     register_adapter,
+    review_auto_approve,
 )
 from adapters.docs import write_role_docs
 
@@ -263,7 +265,7 @@ class OpenClawAdapter(AgentPlatformAdapter):
             "--message", prompt, "--json",
         ]
 
-        if self._approval_required(cfg):
+        if self._approval_required(cfg) and not review_auto_approve(envelope):
             approved = await self.ctx.approvals.request(
                 agent_id=agent_id,
                 agent_name=agent_name,
@@ -367,6 +369,9 @@ class OpenClawAdapter(AgentPlatformAdapter):
         docs_block = format_documents_for_prompt(envelope)
         if docs_block:
             lines.append(docs_block)
+        review_block = format_review_for_prompt(envelope)
+        if review_block:
+            lines.append(review_block)
         history = envelope_history(envelope)[-4:]
         if history:
             lines.append("（最近对话，供参考）")

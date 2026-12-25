@@ -125,6 +125,35 @@ export interface ChannelDocument {
   updated_at?: string;
 }
 
+export interface DocumentReview {
+  id: string;
+  workflow_id: string;
+  document_id: string;
+  version: number;
+  reviewer_id: string;
+  verdict: string; // pass | revise | unknown
+  must_fix: string[];
+  body: string;
+  created_at?: string;
+}
+
+export interface ReviewWorkflow {
+  id: string;
+  channel_id: string;
+  document_id: string;
+  document_name: string;
+  author_id: string;
+  reviewer_id: string;
+  status: string; // reviewing | revising | passed | escalated | cancelled
+  round: number;
+  max_rounds: number;
+  current_version: number;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+  reviews?: DocumentReview[];
+}
+
 export interface Archive {
   id: string;
   channel_id: string;

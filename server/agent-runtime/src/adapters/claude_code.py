@@ -30,7 +30,9 @@ from adapters.base import (
     envelope_target,
     envelope_text,
     format_documents_for_prompt,
+    format_review_for_prompt,
     register_adapter,
+    review_auto_approve,
 )
 from adapters.docs import write_role_docs
 
@@ -152,7 +154,7 @@ class ClaudeCodeAdapter(AgentPlatformAdapter):
         ]
 
         # HIGH 风险操作需人类审批（v3.1）：默认开启，可在 placement.config.require_approval=false 关闭
-        if self._approval_required(cfg):
+        if self._approval_required(cfg) and not review_auto_approve(envelope):
             approved = await self.ctx.approvals.request(
                 agent_id=agent_id,
                 agent_name=agent_name,
@@ -238,6 +240,9 @@ class ClaudeCodeAdapter(AgentPlatformAdapter):
         docs_block = format_documents_for_prompt(envelope)
         if docs_block:
             lines.append(docs_block)
+        review_block = format_review_for_prompt(envelope)
+        if review_block:
+            lines.append(review_block)
         if sender:
             lines.append(f"（来自 {sender} 的任务）")
         lines.append(text or "（空消息）")

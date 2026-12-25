@@ -18,6 +18,7 @@ import type {
   CreateEmployeeRequest,
   Employee,
   NudgeNowResult,
+  ReviewWorkflow,
 } from "./types";
 
 // v3 dev 默认用户（与 scripts/seed-v3-demo.sql 中的 users.id 一致；未登录时使用）
@@ -140,6 +141,20 @@ export const api = {
     update: (id: string, body: { name?: string; content?: string }) =>
       put<ChannelDocument>(`/api/documents/${enc(id)}`, body),
     remove: (id: string) => del<{ ok: boolean }>(`/api/documents/${enc(id)}`),
+  },
+  reviews: {
+    list: (channelId: string) =>
+      get<{ workflows: ReviewWorkflow[] }>(`/api/reviews?channel_id=${enc(channelId)}`).then(
+        (r) => r.workflows ?? [],
+      ),
+    start: (body: {
+      channel_id: string;
+      document_id: string;
+      author_id: string;
+      reviewer_id: string;
+      max_rounds?: number;
+    }) => post<ReviewWorkflow>("/api/reviews", body),
+    get: (id: string) => get<ReviewWorkflow>(`/api/reviews/${enc(id)}`),
   },
   templates: (kind?: string) =>
     get<{ templates: ConfigTemplate[] }>(`/api/templates${kind ? `?kind=${enc(kind)}` : ""}`).then(

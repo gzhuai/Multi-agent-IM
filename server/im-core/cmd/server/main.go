@@ -16,6 +16,21 @@ import (
 	"github.com/multi-agent-im/im-core/internal/service"
 )
 
+// agentFollowupChain 先让评审工作流消费员工回复（评审官/作者），未命中再走普通 Agent 互 @ 接力。
+type agentFollowupChain struct {
+	workflow   *service.ReviewWorkflowService
+	dispatcher *service.V3Dispatcher
+}
+
+func (c agentFollowupChain) DispatchAgentMessage(ctx context.Context, msg *domain.Message) {
+	if c.workflow != nil && c.workflow.HandleAgentReply(ctx, msg) {
+		return
+	}
+	if c.dispatcher != nil {
+		c.dispatcher.DispatchAgentMessage(ctx, msg)
+	}
+}
+
 func main() {
 	cfg := config.Load()
 
@@ -66,6 +81,9 @@ func main() {
 	// v3: Adapter Host 调度接线（人类消息 → 路由内核 → Adapter Host；员工回复经 /api/messages/ingest 回来接力）
 	v3Dispatcher := service.NewV3Dispatcher(pgStore, adapterSender, hub, hub)
 
+	// v3.1: 评审工作流（方案评审固定工作流：评审官 → 作者修订 → 复审 → 通过/升级人类）
+	reviewSvc := service.NewReviewWorkflowService(pgStore, v3Dispatcher, hub)
+
 	// v3: 督促定时器（真实下发：群主经 Adapter Host 收到督促信封）
 	nudgeScheduler := service.NewNudgeScheduler(pgStore, service.NudgeDispatcherFunc(v3Dispatcher.DispatchNudge))
 
@@ -113,6 +131,7 @@ func main() {
 	opsHandler := handler.NewOpsHandler(adapterSender)
 	documentSvc := service.NewDocumentService(pgStore)
 	documentHandler := handler.NewDocumentHandler(documentSvc)
+	reviewHandler := handler.NewReviewHandler(reviewSvc)
 
 	// Routes
 	mux := http.NewServeMux()
@@ -137,7 +156,7 @@ func main() {
 	mux.HandleFunc("/api/emergency/", emergencyHandler.ServeHTTP)
 	mux.HandleFunc("/api/webhooks/", webhookHandler.ServeHTTP)
 	mux.HandleFunc("/api/export/", exportHandler.ServeHTTP)
-	mux.HandleFunc("/api/messages/ingest", handler.NewIngestHandler(hub, v3Dispatcher).ServeHTTP)
+	mux.HandleFunc("/api/messages/ingest", handler.NewIngestHandler(hub, agentFollowupChain{workflow: reviewSvc, dispatcher: v3Dispatcher}).ServeHTTP)
 	// v3 routes: employees / placements, conversation settings, context ops, archives
 	mux.HandleFunc("/api/employees", employeeHandler.ServeHTTP)
 	mux.HandleFunc("/api/employees/", employeeHandler.ServeHTTP)
@@ -151,6 +170,8 @@ func main() {
 	mux.HandleFunc("/api/ops/restart-gateway", opsHandler.ServeHTTP)
 	mux.HandleFunc("/api/documents", documentHandler.ServeHTTP)
 	mux.HandleFunc("/api/documents/", documentHandler.ServeHTTP)
+	mux.HandleFunc("/api/reviews", reviewHandler.ServeHTTP)
+	mux.HandleFunc("/api/reviews/", reviewHandler.ServeHTTP)
 
 	server := &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),

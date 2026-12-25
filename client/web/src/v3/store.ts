@@ -15,6 +15,7 @@ import type {
   ConversationSettings,
   Employee,
   FeedItem,
+  ReviewWorkflow,
   RouteInfo,
 } from "./types";
 
@@ -39,6 +40,7 @@ interface V3Store {
   settingsByChannel: Record<string, ConversationSettings | undefined>;
   archivesByChannel: Record<string, Archive[]>;
   documentsByChannel: Record<string, ChannelDocument[]>;
+  reviewsByChannel: Record<string, ReviewWorkflow[]>;
   messagesByChannel: Record<string, ChatMessage[]>;
   activeChannelId: string | null;
   routeByMessage: Record<string, RouteInfo>;
@@ -116,6 +118,7 @@ export const useV3Store = create<V3Store>((set, get) => ({
   settingsByChannel: {},
   archivesByChannel: {},
   documentsByChannel: {},
+  reviewsByChannel: {},
   messagesByChannel: {},
   activeChannelId: null,
   routeByMessage: {},
@@ -231,8 +234,9 @@ export const useV3Store = create<V3Store>((set, get) => ({
       api.channels.members(id),
       api.approvals.list(id),
       api.docs.list(id),
+      api.reviews.list(id),
     ]);
-    const [history, settings, archives, members, approvals, docs] = results;
+    const [history, settings, archives, members, approvals, docs, reviews] = results;
     set((s) => {
       const next: Partial<V3Store> = {};
       if (history.status === "fulfilled") {
@@ -258,6 +262,9 @@ export const useV3Store = create<V3Store>((set, get) => ({
       }
       if (docs.status === "fulfilled") {
         next.documentsByChannel = { ...s.documentsByChannel, [id]: docs.value };
+      }
+      if (reviews.status === "fulfilled") {
+        next.reviewsByChannel = { ...s.reviewsByChannel, [id]: reviews.value };
       }
       return next;
     });

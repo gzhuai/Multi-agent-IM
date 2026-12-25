@@ -1362,3 +1362,40 @@ async def test_local_dev_uses_envelope_documents(tmp_path):
     await adapter.send({"agent_id": "emp_x"}, env)
     assert "PRD.md" in seen["sys"]
     assert "核心需求是绘本相册" in seen["sys"]
+
+
+def test_review_material_prompt_and_auto_approve():
+    from adapters.base import format_review_for_prompt, review_auto_approve
+
+    env = make_envelope("评审任务")
+    env["context"]["review"] = {
+        "kind": "review", "document_name": "方案.md", "version": 2,
+        "round": 2, "max_rounds": 2, "document_content": "完整文档正文" * 10,
+        "previous_review": "VERDICT: REVISE\n必改：加预算", "auto_approve": True,
+    }
+    block = format_review_for_prompt(env)
+    assert "方案.md" in block and "v2" in block and "第 2/2 轮" in block
+    assert "完整文档正文" in block
+    assert "加预算" in block
+    assert review_auto_approve(env) is True
+    assert review_auto_approve(make_envelope("普通任务")) is False
+
+
+async def test_local_dev_includes_review_material_in_system_prompt(tmp_path):
+    seen = {}
+
+    async def fake_llm(system_prompt, messages):
+        seen["sys"] = system_prompt
+        return "VERDICT: PASS\n## 一票结论\n通过\n## 必改项\n无"
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = LocalDevAdapter(ctx, llm_fn=fake_llm)
+    env = make_envelope("评审任务", emp_id="emp_r", emp_name="评审官")
+    env["context"]["review"] = {
+        "kind": "review", "document_name": "方案.md", "version": 1,
+        "round": 1, "max_rounds": 2, "document_content": "文档全文内容XYZ",
+        "auto_approve": True,
+    }
+    await adapter.send({"agent_id": "emp_r"}, env)
+    assert "评审工作流材料" in seen["sys"]
+    assert "文档全文内容XYZ" in seen["sys"]
