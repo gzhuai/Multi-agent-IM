@@ -1253,3 +1253,14 @@ h1, h2, h3, h4, p { margin: 0; }
 
 /* DocModal markdown preview override: rendered HTML not raw text */
 .markdown-preview .md-body { font-family: var(--font-body); font-size: 13px; line-height: 1.7; }
+
+/* message meta decluttering */
+.msg-meta .m-sub {
+  font-size: 10.5px; color: var(--muted); opacity: 0.75;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.msg-row:hover .msg-meta .m-sub { opacity: 1; }
+.msg-meta .msg-time { font-size: 10.5px; color: var(--muted); }
+.msg-acts { opacity: 0; transition: opacity 0.15s ease; }
+.msg-row:hover .msg-acts, .msg-row:focus-within .msg-acts { opacity: 1; }
+.msg-row .owner-badge { padding: 1px 6px; font-size: 10px; }

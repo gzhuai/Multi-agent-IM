@@ -272,7 +272,8 @@ cd client/web && npm test && npm run build
 8. **local_dev 无工具调用/技能**：只有对话人格 + 上下文（最近消息），不等同于 OpenClaw/Hermes 的完整员工
 
 9. **成员状态持久化（v3.1）**：事件桥把 `thinking/tool_executing/approval_needed/agent_done` 映射为 `THINKING/WORKING/WAITING/IDLE` 写回 `agents.status`；前端刷新后以员工状态兜底显示（实时仍优先 agent_event）。
-10. **评审工作流限制（v3.1）**：同一频道同时只消费最新活跃工作流（`FindActiveReviewWorkflow`）；平台发起的工作流任务带 `context.review.auto_approve=true`，跳过适配器级人工审批（文档评审/修订属低风险自动任务；普通用户消息仍走审批）；评审官回复直接以 agent 消息形式可见，结构化结论另存 `document_reviews`。
+10. **路径级审批 / 工作区边界（未来待解决）**：当前审批为「频道级 always/off（`PATCH /api/conversations/{id}/approval`）+ 适配器整轮任务级」；无法在平台层看到外部 CLI 具体读写了哪些路径。目标：工作区内自动执行；工作区外 / 删除 / 外发 / 超预算才审批。实现路径：① 先按载体开沙箱/工作区限制（Codex `--sandbox workspace-write` 已带、OpenClaw `tools.fs.workspaceOnly` / `agents.defaults.sandbox`、Claude Code / Hermes 各自权限配置）；② 建平台级工具网关（MCP/代理）统一拦截文件与命令调用，按路径策略自动/审批，并给员工名片加审批策略配置。
+11. **评审工作流限制（v3.1）**：同一频道同时只消费最新活跃工作流（`FindActiveReviewWorkflow`）；平台发起的工作流任务带 `context.review.auto_approve=true`，跳过适配器级人工审批（文档评审/修订属低风险自动任务；普通用户消息仍走审批）；评审官回复直接以 agent 消息形式可见，结构化结论另存 `document_reviews`。
 
 ---
 

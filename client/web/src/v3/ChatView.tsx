@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { Icon } from "./icons";
-import { PlatformBadge, avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
+import { avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
 import { useV3Store } from "./store";
 import { ApprovalCard } from "./ApprovalCard";
 import { Markdown } from "./Markdown";
@@ -171,11 +171,11 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
       <div className="msg-body">
         <div className="msg-meta">
           <span className="m-name">{name}</span>
-          {role ? <span className="m-role">{role}</span> : null}
-          {platform ? <PlatformBadge platform={platform} /> : null}
-          {isOwner ? <span className="owner-badge">★ 群主 · 主 R</span> : null}
-          {msg.meta?.real ? <span className="real-badge">真实 CLI</span> : null}
-          <span>{fmtTime(msg.created_at)}</span>
+          <span className="m-sub" title={`${role || ""}${platform ? ` · ${platform}` : ""}`}>
+            {role}
+          </span>
+          {isOwner ? <span className="owner-badge" title="群主 · 主 R">★</span> : null}
+          <span className="msg-time">{fmtTime(msg.created_at)}</span>
           <MessageActions msg={msg} employees={employees} canSaveDoc />
         </div>
         <div className="bubble">
