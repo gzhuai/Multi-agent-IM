@@ -198,7 +198,7 @@ class LocalDevAdapter(AgentPlatformAdapter):
             # 种子员工没有走 provision（无 SOUL.md）时，用信封携带的灵魂设定兜底
             parts.append(f"你是 {agent_name}。\n\n{soul.strip()}")
         if not parts:
-            parts.append(f"你是 {agent_name}，一个在 Solo Brave（AI 版飞书）里工作的 AI 员工。")
+            parts.append(f"你是 {agent_name}，一个在 Deep Thinker（AI 原生 IM）里工作的 AI 员工。")
         prompt = "\n\n".join(parts)[:MAX_SYSTEM_PROMPT_CHARS]
         prompt += "\n\n你是团队里的 AI 员工，正在 IM 频道里回复消息。用简洁中文直接给出结果，不超过 150 字。"
         return prompt

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Solo Brave · AI 原生 IM —— v3.1 独立可交互原型 本地服务
+Deep Thinker · AI 原生 IM —— v3.1 独立可交互原型 本地服务
 
 职责只有两件事：
   1. 托管静态原型文件（index.html / styles.css / app.js）
@@ -29,7 +29,7 @@ WORKSPACE_DIR = BASE_DIR / "workspace"
 
 WORKSPACE_README = """# demo-workspace
 
-这是 Solo Brave 原型的演示工作目录。
+这是 Deep Thinker 原型的演示工作目录。
 Claude Code 员工被 @ 时，会在这里以 headless 模式真实执行。
 """
 
@@ -195,7 +195,7 @@ class DemoHandler(SimpleHTTPRequestHandler):
                 return
             # 给 Claude Code 一点点工作目录上下文
             full_prompt = (
-                "你正在 Solo Brave 原型里当一名「执行工人」AI 员工，"
+                "你正在 Deep Thinker 原型里当一名「执行工人」AI 员工，"
                 "工作目录是 demo-workspace（里面有 README.md 和 notes.md）。"
                 "请用简洁的中文回复，不要提及你是被 API 调用的，直接给出工作结果即可。\n\n"
                 f"任务：{prompt}"
@@ -220,7 +220,7 @@ def main() -> None:
         print("[warn] 未找到 claude CLI —— 真实 Claude Code 员工将不可用；静态界面仍可演示。")
 
     server = ThreadingHTTPServer((args.host, args.port), DemoHandler)
-    print(f"Solo Brave · AI 原生 IM 原型已启动： http://localhost:{args.port}")
+    print(f"Deep Thinker · AI 原生 IM 原型已启动： http://localhost:{args.port}")
     print(f"Claude Code 工作目录： {WORKSPACE_DIR}")
     print("Ctrl+C 停止")
     try:

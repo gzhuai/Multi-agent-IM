@@ -1,4 +1,4 @@
-# Solo Brave · AI 原生 IM —— v3.1 独立可交互原型
+# Deep Thinker · AI 原生 IM —— v3.1 独立可交互原型
 
 这是 [POSITIONING-V3.md](../../docs/POSITIONING-V3.md)（v3.1）的**可交互原型**：一个"AI 版飞书"的关键交互演示。
 

@@ -103,7 +103,7 @@ export function V3App() {
     <>
       <div className={`app ${noRight ? "no-right" : ""}`}>
         <nav className="rail panel">
-          <div className="brand-mark" title="Solo Brave · AI 原生 IM">
+          <div className="brand-mark" title="Deep Thinker · AI 原生 IM">
             <Icon name="sparkles" />
           </div>
           <div className="rail-nav">
@@ -136,7 +136,7 @@ export function V3App() {
               <span className="dot" />
               AI 原生 IM · v3
             </div>
-            <div className="brand-title">Solo Brave</div>
+            <div className="brand-title">Deep Thinker</div>
             <div className="brand-sub">你的 AI 团队通讯录与总台</div>
           </div>
           <div className="side-actions">

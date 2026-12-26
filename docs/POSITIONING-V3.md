@@ -1,5 +1,7 @@
 # Multi-agent-IM 产品定位 v3.1 —— AI 版飞书
 
+> 产品现名 **Deep Thinker**（2026-12-26 更名；下文「Solo Brave」指源视频/原项目代号）。
+
 > 撰写日期：2026-12-22（v3.1 修订）
 > 状态：定位回调（待评审）
 > 取代：v2「Agent Runtime 轻调度层 + Connector 当脑子」的隐含定位
