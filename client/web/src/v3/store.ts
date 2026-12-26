@@ -442,7 +442,13 @@ export const useV3Store = create<V3Store>((set, get) => ({
             detail: "正在理解与规划",
           };
         }
-        if ((ev.event === "working" || ev.event === "progress") && channelId) {
+        if (ev.event === "working" && channelId) {
+          const cur = thinking[channelId];
+          if (cur && cur.agentId === ev.agent_id && (!cur.detail || cur.detail === "正在理解与规划")) {
+            thinking[channelId] = { ...cur, detail: "执行中" };
+          }
+        }
+        if (ev.event === "progress" && channelId) {
           const cur = thinking[channelId];
           if (cur && cur.agentId === ev.agent_id) {
             const stage = typeof payload.stage === "string" ? payload.stage : "执行中";

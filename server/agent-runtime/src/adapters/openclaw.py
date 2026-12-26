@@ -49,7 +49,7 @@ from adapters.docs import write_role_docs
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TURNS = 4
-DEFAULT_TIMEOUT_S = 900.0
+DEFAULT_TIMEOUT_S = 3600.0
 DEFAULT_AUTH_PROVIDER = "deepseek"
 UNAVAILABLE_MSG = "OpenClaw 未安装：未找到 openclaw CLI（openclaw --version 不可用）"
 
@@ -298,15 +298,20 @@ class OpenClawAdapter(AgentPlatformAdapter):
             self.ctx, agent_id=agent_id, agent_name=agent_name,
             channel_id=channel_id, connector="openclaw",
         ))
+        session_pos = self._snapshot_session_sizes(oc_id)
+        prog = asyncio.create_task(self._watch_session(
+            oc_id=oc_id, agent_id=agent_id, agent_name=agent_name,
+            channel_id=channel_id, started=started, initial_sizes=session_pos,
+        ))
         try:
             rc, stdout, stderr = await runner(args, "", workspace)
         except Exception as exc:
-            hb.cancel()
             err = exc if isinstance(exc, AdapterError) else AdapterError(f"openclaw CLI 执行失败: {exc}")
             await self.ctx.event(agent_id, agent_name, "agent_error", {"channel_id": channel_id, "error": str(err)[:300]})
             raise err
         finally:
             hb.cancel()
+            prog.cancel()
         dur_s = max(0.0, time.monotonic() - started)
 
         parsed = parse_openclaw_agent_output(stdout)
@@ -348,6 +353,128 @@ class OpenClawAdapter(AgentPlatformAdapter):
             "session_id": session_id,
             "duration_s": round(dur_s, 3),
         }
+
+    def _sessions_dir(self, oc_id: str) -> str:
+        return os.path.join(self.state_dir(), "agents", oc_id, "sessions")
+
+    def _snapshot_session_sizes(self, oc_id: str) -> dict[str, int]:
+        sizes: dict[str, int] = {}
+        sdir = self._sessions_dir(oc_id)
+        try:
+            for f in os.listdir(sdir):
+                if not f.endswith(".jsonl") or f.endswith(".trajectory.jsonl"):
+                    continue
+                pth = os.path.join(sdir, f)
+                try:
+                    sizes[f] = os.path.getsize(pth)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return sizes
+
+    @staticmethod
+    def _stage_from_session_event(obj: dict[str, Any]) -> str:
+        m = obj.get("message") or {}
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            return ""
+        content = m.get("content")
+        if not isinstance(content, list):
+            return ""
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            typ = part.get("type")
+            if typ == "toolCall" or part.get("toolName") or part.get("name"):
+                name = str(part.get("toolName") or part.get("name") or "tool")
+                args = part.get("arguments") or part.get("args") or part.get("input") or {}
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except Exception:
+                        args = {"raw": args}
+                snippet = ""
+                if isinstance(args, dict):
+                    for k in ("path", "file_path", "filename", "command", "cmd", "query", "message", "prompt"):
+                        v = args.get(k)
+                        if v:
+                            snippet = str(v).replace("\n", " ")[:70]
+                            break
+                labels = {
+                    "exec": "执行命令", "read": "读取文件", "write": "写入文件",
+                    "edit": "编辑文件", "apply_patch": "应用改动", "process": "查看进程",
+                    "agents_list": "查看员工", "web_search": "检索资料", "browser": "浏览网页",
+                }
+                label = labels.get(name, f"调用工具 {name}")
+                return f"正在{label}" + (f"：{snippet}" if snippet else "")
+        return ""
+
+    async def _watch_session(
+        self,
+        *,
+        oc_id: str,
+        agent_id: str,
+        agent_name: str,
+        channel_id: str,
+        started: float,
+        initial_sizes: dict[str, int],
+    ) -> None:
+        """读取 OpenClaw session jsonl 的新增记录，把真实工具步骤作为 progress 事件发到前端。"""
+        sdir = self._sessions_dir(oc_id)
+        positions = dict(initial_sizes)
+        last_stage = ""
+        try:
+            while True:
+                await asyncio.sleep(2.0)
+                try:
+                    files = [
+                        f for f in os.listdir(sdir)
+                        if f.endswith(".jsonl") and not f.endswith(".trajectory.jsonl")
+                    ]
+                except OSError:
+                    continue
+                if not files:
+                    continue
+                files.sort(key=lambda f: os.path.getmtime(os.path.join(sdir, f)), reverse=True)
+                fname = files[0]
+                path = os.path.join(sdir, fname)
+                try:
+                    size = os.path.getsize(path)
+                except OSError:
+                    continue
+                pos = positions.get(fname, 0)
+                if size <= pos:
+                    continue
+                try:
+                    with open(path, "rb") as fh:
+                        fh.seek(pos)
+                        chunk = fh.read(size - pos)
+                except OSError:
+                    continue
+                cut = chunk.rfind(b"\n")
+                if cut < 0:
+                    continue
+                payload = chunk[: cut + 1]
+                positions[fname] = pos + len(payload)
+                for raw in payload.splitlines():
+                    try:
+                        obj = json.loads(raw.decode("utf-8", "replace"))
+                        stage = self._stage_from_session_event(obj)
+                    except Exception:
+                        continue
+                    if stage and stage != last_stage:
+                        last_stage = stage
+                        await self.ctx.event(
+                            agent_id, agent_name, "progress",
+                            {
+                                "channel_id": channel_id,
+                                "connector": "openclaw",
+                                "stage": stage,
+                                "elapsed_s": round(time.monotonic() - started, 1),
+                            },
+                        )
+        except asyncio.CancelledError:
+            return
 
     @staticmethod
     def _approval_required(cfg: dict[str, Any]) -> bool:
