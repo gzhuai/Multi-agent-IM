@@ -26,6 +26,7 @@ docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < dep
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < deploy/migrations/04-approvals.sql
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < deploy/migrations/05-documents.sql
 docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < deploy/migrations/06-review-workflow.sql
+docker exec -i maim-postgres psql -U maim -d multiagent -v ON_ERROR_STOP=1 < deploy/migrations/07-approval-mode.sql
 
 echo "[4/5] 启动 im-core (:8080)、API Gateway (:3000) 与 agent-runtime / Adapter Host (:50051)..."
 ( cd server/im-core && go run ./cmd/server/main.go ) &

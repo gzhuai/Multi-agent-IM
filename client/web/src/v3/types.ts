@@ -78,6 +78,7 @@ export interface ConversationSettings {
   nudge_interval: number;
   nudge_checks: number;
   nudge_last_run?: string | null;
+  approval_mode?: string; // always | off
 }
 
 export interface MessageChip {

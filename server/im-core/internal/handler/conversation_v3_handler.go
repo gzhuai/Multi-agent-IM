@@ -55,6 +55,9 @@ func (h *ConversationV3Handler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	case "nudge":
 		h.handleNudge(w, r, channelID)
 
+	case "approval":
+		h.handleApproval(w, r, channelID)
+
 	case "context":
 		if len(parts) != 3 || parts[2] == "" {
 			writeErrorJSON(w, http.StatusNotFound, "not found")
@@ -162,4 +165,32 @@ func (h *ConversationV3Handler) ServeArchiveHTTP(w http.ResponseWriter, r *http.
 		return
 	}
 	writeJSON(w, http.StatusOK, arc)
+}
+
+func (h *ConversationV3Handler) handleApproval(w http.ResponseWriter, r *http.Request, channelID string) {
+	switch r.Method {
+	case http.MethodGet:
+		st, err := h.svc.GetSettings(r.Context(), channelID)
+		if err != nil {
+			writeV3Error(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	case http.MethodPatch:
+		var req struct {
+			Mode string `json:"mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErrorJSON(w, http.StatusBadRequest, "invalid body")
+			return
+		}
+		st, err := h.svc.SetApprovalMode(r.Context(), channelID, req.Mode)
+		if err != nil {
+			writeV3Error(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	default:
+		writeErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
 }

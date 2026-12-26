@@ -6,6 +6,9 @@ import { Icon } from "./icons";
 import { PlatformBadge, avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
 import { useV3Store } from "./store";
 import { ApprovalCard } from "./ApprovalCard";
+import { Markdown } from "./Markdown";
+import { api } from "./api";
+import { copyText, docNameFromMessage, messagesToMarkdown } from "./format";
 import type { ChatMessage, Employee, MessageChip, RouteInfo, ToolBlock } from "./types";
 
 interface Props {
@@ -86,6 +89,34 @@ function ToolBlocks({ blocks }: { blocks?: ToolBlock[] }) {
   );
 }
 
+function MessageActions({ msg, employees, canSaveDoc }: { msg: ChatMessage; employees: Employee[]; canSaveDoc?: boolean }) {
+  const onCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const ok = await copyText(msg.content);
+    useV3Store.getState().showToast(ok ? "已复制消息内容" : "复制失败");
+  };
+  const onSaveDoc = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const st = useV3Store.getState();
+    try {
+      const name = docNameFromMessage(msg, employees);
+      await api.docs.create({ channel_id: msg.channel_id, name, content: msg.content });
+      await st.refreshChannelData(msg.channel_id);
+      st.showToast(`已存为文档：${name}`);
+    } catch (err) {
+      st.showToast(`存为文档失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  return (
+    <span className="msg-acts">
+      <button className="msg-act" onClick={onCopy} title="复制这条消息">复制</button>
+      {canSaveDoc ? (
+        <button className="msg-act" onClick={onSaveDoc} title="把这条回复存为项目文档">存为文档</button>
+      ) : null}
+    </span>
+  );
+}
+
 interface RowProps {
   msg: ChatMessage;
   employees: Employee[];
@@ -111,6 +142,7 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
           <div className="msg-meta">
             <span>{fmtTime(msg.created_at)}</span>
             <span className="m-name">{msg.sender_name || "你"}</span>
+            <MessageActions msg={msg} employees={employees} />
           </div>
           <div className="bubble">{msg.content}</div>
           <Chips chips={chips} />
@@ -144,9 +176,10 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
           {isOwner ? <span className="owner-badge">★ 群主 · 主 R</span> : null}
           {msg.meta?.real ? <span className="real-badge">真实 CLI</span> : null}
           <span>{fmtTime(msg.created_at)}</span>
+          <MessageActions msg={msg} employees={employees} canSaveDoc />
         </div>
         <div className="bubble">
-          {msg.content}
+          <Markdown>{msg.content}</Markdown>
           <ToolBlocks blocks={msg.meta?.tool_blocks} />
         </div>
         <Chips chips={msg.meta?.chips} />
@@ -334,6 +367,14 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
 
   const ann = settings?.announcement;
   const annDocs = documentsByChannel[channel.id]?.length ?? ann?.docs?.length ?? 0;
+  const approvalOff = settings?.approval_mode === "off";
+  const onToggleApproval = () => {
+    void store.setApprovalMode(channel.id, approvalOff ? "always" : "off");
+  };
+  const copyConversation = async () => {
+    const ok = await copyText(messagesToMarkdown(messages, employees));
+    useV3Store.getState().showToast(ok ? `已复制对话（${messages.length} 条，Markdown）` : "复制失败");
+  };
 
   return (
     <section className="main panel" id="main-panel">
@@ -360,6 +401,18 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
             </div>
           </div>
           <div className="ch-right" id="ch-right">
+            <div className="nudge-wrap" title="执行前审批：每条任务执行前弹审批卡；对话免审批：仅聊天，不弹审批（真实执行任务前请切回）">
+              <span className="label">
+                <Icon name="zap" />
+                审批
+              </span>
+              <button
+                className={`switch ${!approvalOff ? "on" : ""}`}
+                onClick={onToggleApproval}
+                aria-label="切换审批模式"
+              />
+              <span className="approval-mode-label">{approvalOff ? "对话免审批" : "执行前审批"}</span>
+            </div>
             <div className="nudge-wrap" title="IM 侧定时器只唤醒群主检查进度">
               <span className="label">
                 <Icon name="bell" />
@@ -388,6 +441,9 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
               </button>
             </div>
             <div className="ctx-bar">
+              <button className="ctx-btn" onClick={() => void copyConversation()} title="复制整段对话（Markdown 格式）">
+                复制对话
+              </button>
               <button className="ctx-btn" onClick={() => onCtx("compress")}>
                 <Icon name="compress" />
                 压缩

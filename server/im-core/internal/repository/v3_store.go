@@ -339,14 +339,14 @@ func (s *PostgresStore) GetChannelSettings(ctx context.Context, channelID string
 		SELECT COALESCE(owner_id::text, ''), COALESCE(announcement, '{}'::jsonb),
 		       COALESCE(context_tokens, 0), COALESCE(context_limit, 200000),
 		       COALESCE(nudge_enabled, FALSE), COALESCE(nudge_interval, 30),
-		       COALESCE(nudge_checks, 0), nudge_last_run
+		       COALESCE(nudge_checks, 0), nudge_last_run, COALESCE(approval_mode, 'always')
 		FROM channels WHERE id = $1::uuid`, channelID)
 
 	var st domain.ConversationSettings
 	var annRaw []byte
 	var lastRun sql.NullTime
 	err := row.Scan(&st.OwnerID, &annRaw, &st.ContextTokens, &st.ContextLimit,
-		&st.NudgeEnabled, &st.NudgeInterval, &st.NudgeChecks, &lastRun)
+		&st.NudgeEnabled, &st.NudgeInterval, &st.NudgeChecks, &lastRun, &st.ApprovalMode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -379,10 +379,12 @@ func (s *PostgresStore) UpdateChannelSettings(ctx context.Context, channelID str
 			nudge_enabled = $6,
 			nudge_interval = $7,
 			nudge_checks = $8,
-			nudge_last_run = $9
+			nudge_last_run = $9,
+			approval_mode = $10
 		WHERE id = $1::uuid`,
 		channelID, st.OwnerID, marshalJSONB(st.Announcement),
 		st.ContextTokens, st.ContextLimit, st.NudgeEnabled, st.NudgeInterval, st.NudgeChecks, lastRun,
+		st.ApprovalMode,
 	)
 	if err != nil {
 		return fmt.Errorf("update channel settings: %w", err)

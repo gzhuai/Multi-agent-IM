@@ -38,6 +38,7 @@ from adapters.base import (
     envelope_target,
     envelope_text,
     format_documents_for_prompt,
+    approval_mode_off,
     format_review_for_prompt,
     progress_heartbeat,
     register_adapter,
@@ -226,7 +227,7 @@ class HermesAdapter(AgentPlatformAdapter):
             args += ["-m", str(cfg["model"])]
 
         # HIGH 风险操作需人类审批：默认开启
-        if self._approval_required(cfg) and not review_auto_approve(envelope):
+        if self._approval_required(cfg) and not review_auto_approve(envelope) and not approval_mode_off(envelope):
             approved = await self.ctx.approvals.request(
                 agent_id=agent_id,
                 agent_name=agent_name,

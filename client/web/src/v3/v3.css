@@ -1203,3 +1203,53 @@ h1, h2, h3, h4, p { margin: 0; }
 
 /* thinking elapsed */
 .typing-elapsed { font-size: 11px; color: var(--muted); font-weight: 500; }
+
+/* approval mode label */
+.approval-mode-label { font-size: 10.5px; color: var(--muted); font-weight: 700; white-space: nowrap; }
+
+/* message actions */
+.msg-acts { display: inline-flex; gap: 4px; margin-left: 4px; }
+.msg-act {
+  border: 1px solid var(--line); background: rgba(255,255,255,0.65);
+  color: var(--muted); font-size: 10px; font-weight: 700; padding: 1px 6px;
+  border-radius: 999px; cursor: pointer; white-space: nowrap;
+}
+.msg-act:hover { color: var(--violet); border-color: rgba(109,92,255,0.35); background: rgba(109,92,255,0.08); }
+
+/* Markdown rendered content */
+.md-body { white-space: normal; word-break: break-word; }
+.md-body > :first-child { margin-top: 0; }
+.md-body > :last-child { margin-bottom: 0; }
+.md-body p { margin: 0.45em 0; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+  margin: 0.7em 0 0.35em; line-height: 1.35; font-weight: 800;
+}
+.md-body h1 { font-size: 1.3em; }
+.md-body h2 { font-size: 1.15em; }
+.md-body h3 { font-size: 1.05em; }
+.md-body h4 { font-size: 1em; }
+.md-body ul, .md-body ol { margin: 0.35em 0; padding-left: 1.35em; }
+.md-body li { margin: 0.18em 0; }
+.md-body li > p { margin: 0.15em 0; }
+.md-body strong { font-weight: 800; }
+.md-body code {
+  font-family: var(--font-mono); font-size: 0.88em;
+  background: rgba(25,20,51,0.06); padding: 0.1em 0.35em; border-radius: 5px;
+}
+.md-body pre {
+  margin: 0.55em 0; padding: 9px 11px; border-radius: 10px; overflow-x: auto;
+  background: rgba(25,20,51,0.06);
+}
+.md-body pre code { background: transparent; padding: 0; }
+.md-body blockquote {
+  margin: 0.5em 0; padding: 0.2em 0.7em; border-left: 3px solid rgba(109,92,255,0.45);
+  color: var(--muted);
+}
+.md-body table { border-collapse: collapse; width: 100%; margin: 0.6em 0; font-size: 0.92em; }
+.md-body th, .md-body td { border: 1px solid var(--line-2); padding: 5px 7px; text-align: left; vertical-align: top; }
+.md-body th { background: rgba(109,92,255,0.07); font-weight: 800; }
+.md-body hr { border: none; border-top: 1px solid var(--line-2); margin: 0.8em 0; }
+.md-body a { color: var(--violet); text-decoration: underline; }
+
+/* DocModal markdown preview override: rendered HTML not raw text */
+.markdown-preview .md-body { font-family: var(--font-body); font-size: 13px; line-height: 1.7; }

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Icon } from "./icons";
 import { PlatformBadge, avatarEmoji, avatarGrad, errMsg } from "./ui";
+import { Markdown } from "./Markdown";
 import { useV3Store } from "./store";
 import { api, errText } from "./api";
 import { platformInfo } from "./types";
@@ -1116,6 +1117,7 @@ export function DocModal({
   const [content, setContent] = useState(doc?.content || "");
   const [loading, setLoading] = useState(!!doc?.id && doc?.content === undefined);
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -1221,15 +1223,29 @@ export function DocModal({
               </div>
             ) : null}
             <div className="field">
-              <label>
+              <label style={{ display: "flex", alignItems: "center" }}>
                 内容（Markdown） <span className="hint">{content.length} 字符</span>
+                <button
+                  className="ctx-btn"
+                  style={{ marginLeft: "auto" }}
+                  type="button"
+                  onClick={() => setPreview((p) => !p)}
+                >
+                  {preview ? "编辑" : "预览"}
+                </button>
               </label>
-              <textarea
-                className="input doc-editor"
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                placeholder="# 标题&#10;&#10;写项目方案、PRD、技术设计…（支持 Markdown）"
-              />
+              {preview ? (
+                <div className="markdown-preview" style={{ maxHeight: 420 }}>
+                  <Markdown>{content}</Markdown>
+                </div>
+              ) : (
+                <textarea
+                  className="input doc-editor"
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder="# 标题&#10;&#10;写项目方案、PRD、技术设计…（支持 Markdown）"
+                />
+              )}
             </div>
             {error ? <div className="config-error show">✗ {error}</div> : null}
           </>

@@ -70,6 +70,9 @@ func normalizeSettings(st *domain.ConversationSettings) {
 	if st.NudgeInterval <= 0 {
 		st.NudgeInterval = 30
 	}
+	if st.ApprovalMode != "off" {
+		st.ApprovalMode = "always"
+	}
 }
 
 // SetNudge 修改督促开关 / 间隔（只更新给出的字段）。
@@ -98,6 +101,23 @@ func (s *ConversationV3Service) SetNudge(ctx context.Context, channelID string, 
 		}
 	}
 	normalizeSettings(st)
+	if err := s.store.UpdateChannelSettings(ctx, channelID, st); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// SetApprovalMode 修改频道审批模式：always=执行前需人类审批；off=对话模式免审批。
+func (s *ConversationV3Service) SetApprovalMode(ctx context.Context, channelID, mode string) (*domain.ConversationSettings, error) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode != "always" && mode != "off" {
+		return nil, fmt.Errorf("%w: approval mode must be always or off", ErrInvalidArgument)
+	}
+	st, err := s.GetSettings(ctx, channelID)
+	if err != nil {
+		return nil, err
+	}
+	st.ApprovalMode = mode
 	if err := s.store.UpdateChannelSettings(ctx, channelID, st); err != nil {
 		return nil, err
 	}

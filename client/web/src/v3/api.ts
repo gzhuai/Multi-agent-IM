@@ -129,6 +129,8 @@ export const api = {
     archive: (archiveId: string) => get<Archive>(`/api/archives/${enc(archiveId)}`),
     update: (id: string, body: { owner_id?: string; announcement?: Announcement }) =>
       patch<ConversationSettings>(`/api/conversations/${enc(id)}`, body),
+    setApprovalMode: (id: string, mode: "always" | "off") =>
+      patch<ConversationSettings>(`/api/conversations/${enc(id)}/approval`, { mode }),
   },
   docs: {
     list: (channelId: string) =>

@@ -92,6 +92,7 @@ type ConversationSettings struct {
 	NudgeInterval int          `json:"nudge_interval"` // 秒
 	NudgeChecks   int          `json:"nudge_checks"`
 	NudgeLastRun  *time.Time   `json:"nudge_last_run,omitempty"`
+	ApprovalMode  string       `json:"approval_mode"` // always（执行前审批）| off（对话模式免审批）
 }
 
 // MessageChip 是消息上的一枚小标签（路由说明 / 接力深度 / 防环拦截 / 督促）。

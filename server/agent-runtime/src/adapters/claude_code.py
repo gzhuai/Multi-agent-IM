@@ -30,6 +30,7 @@ from adapters.base import (
     envelope_target,
     envelope_text,
     format_documents_for_prompt,
+    approval_mode_off,
     format_review_for_prompt,
     progress_heartbeat,
     register_adapter,
@@ -155,7 +156,7 @@ class ClaudeCodeAdapter(AgentPlatformAdapter):
         ]
 
         # HIGH 风险操作需人类审批（v3.1）：默认开启，可在 placement.config.require_approval=false 关闭
-        if self._approval_required(cfg) and not review_auto_approve(envelope):
+        if self._approval_required(cfg) and not review_auto_approve(envelope) and not approval_mode_off(envelope):
             approved = await self.ctx.approvals.request(
                 agent_id=agent_id,
                 agent_name=agent_name,

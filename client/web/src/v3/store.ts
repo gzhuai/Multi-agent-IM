@@ -70,6 +70,7 @@ interface V3Store {
   handleWsEvent: (raw: unknown) => void;
 
   setNudge: (channelId: string, patch: { enabled?: boolean; interval?: number }) => Promise<void>;
+  setApprovalMode: (channelId: string, mode: "always" | "off") => Promise<void>;
   nudgeNow: (channelId: string) => Promise<void>;
   contextOp: (channelId: string, op: "compress" | "archive" | "reset") => Promise<void>;
   resolveApproval: (channelId: string, approvalId: string, approved: boolean, comment?: string) => Promise<void>;
@@ -470,6 +471,20 @@ export const useV3Store = create<V3Store>((set, get) => ({
 
     if (type === "error") {
       get().showToast(String(data.message || "服务端错误"));
+    }
+  },
+
+  setApprovalMode: async (channelId, mode) => {
+    try {
+      const st = await api.conversation.setApprovalMode(channelId, mode);
+      set((s) => ({ settingsByChannel: { ...s.settingsByChannel, [channelId]: st } }));
+      get().showToast(mode === "off" ? "已切到对话模式（免审批）" : "已切到执行模式（执行前需审批）");
+      get().pushFeed(
+        mode === "off" ? "频道审批模式：对话模式（免审批）" : "频道审批模式：执行前需审批",
+        "warn",
+      );
+    } catch (e) {
+      get().showToast(`切换审批模式失败：${errText(e)}`);
     }
   },
 

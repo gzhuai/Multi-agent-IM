@@ -210,6 +210,12 @@ def format_documents_for_prompt(envelope: dict[str, Any], max_chars: int = 4000)
     return "\n".join(parts)
 
 
+def approval_mode_off(envelope: dict[str, Any]) -> bool:
+    """频道级审批模式为 off（对话模式）：免适配器级审批。"""
+    approval = (envelope.get("context") or {}).get("approval")
+    return bool(isinstance(approval, dict) and approval.get("mode") == "off")
+
+
 def review_auto_approve(envelope: dict[str, Any]) -> bool:
     """工作流自动任务（context.review.auto_approve=true）由平台发起，跳过适配器级人工审批。"""
     review = (envelope.get("context") or {}).get("review")

@@ -269,8 +269,12 @@ func (d *V3Dispatcher) sendEnvelope(
 		log.Printf("[v3] settings error for %s: %v", msg.ChannelID, err)
 	}
 	var ann domain.Announcement
+	approvalMode := "always"
 	if settings != nil {
 		ann = settings.Announcement
+		if settings.ApprovalMode == "off" {
+			approvalMode = "off"
+		}
 	}
 	recent, err := d.store.ListChannelMessages(ctx, msg.ChannelID, d.recentLimit+1)
 	if err != nil {
@@ -291,6 +295,9 @@ func (d *V3Dispatcher) sendEnvelope(
 		Reason: reason, Announcement: ann, Recent: recent, Documents: docs, Chain: chain,
 		FromEmployeeID: fromEmpID, Limit: d.recentLimit,
 	})
+	if ctxMap, ok := env["context"].(map[string]any); ok {
+		ctxMap["approval"] = map[string]any{"mode": approvalMode}
+	}
 	if err := d.sender.Send(ctx, platformAdapterName(emp.Platform), placementToMap(emp.Placement, emp), env); err != nil {
 		log.Printf("[v3] send to %s (%s) failed: %v", emp.ID, emp.Platform, err)
 	}
