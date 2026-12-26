@@ -15,6 +15,7 @@ Adapter protocol — v3 Adapter Host (P2-1)
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -322,3 +323,34 @@ class AgentPlatformAdapter:
     async def ops(self, placement: dict[str, Any], op: str) -> dict[str, Any]:
         """运维操作：restart / ...（默认 no-op）。"""
         return {"ok": True, "op": op}
+
+
+async def progress_heartbeat(
+    ctx: "AdapterContext",
+    *,
+    agent_id: str,
+    agent_name: str,
+    channel_id: str,
+    connector: str,
+    task_id: str = "",
+    interval_s: float = 4.0,
+) -> None:
+    """长任务期间定期发 working 事件，让前端知道仍在执行 + 已等待时长。"""
+    started = time.monotonic()
+    try:
+        while True:
+            await asyncio.sleep(interval_s)
+            await ctx.event(
+                agent_id,
+                agent_name,
+                "working",
+                {
+                    "channel_id": channel_id,
+                    "connector": connector,
+                    "stage": "执行中",
+                    "elapsed_s": round(time.monotonic() - started, 1),
+                },
+                task_id=task_id,
+            )
+    except asyncio.CancelledError:
+        return

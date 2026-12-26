@@ -601,7 +601,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .composer-input {
   flex: 1; resize: none; border: none; outline: none; background: transparent;
   font-size: 13.5px; line-height: 1.55; color: var(--ink);
-  min-height: 24px; max-height: 120px; padding: 4px 0;
+  min-height: 24px; max-height: 220px; padding: 4px 0; overflow-y: auto;
 }
 .composer-input::placeholder { color: var(--muted); }
 .composer-tools { display: flex; align-items: center; gap: 4px; padding-bottom: 2px; }
@@ -1200,3 +1200,6 @@ h1, h2, h3, h4, p { margin: 0; }
   font-size: 12.5px;
   line-height: 1.6;
 }
+
+/* thinking elapsed */
+.typing-elapsed { font-size: 11px; color: var(--muted); font-weight: 500; }

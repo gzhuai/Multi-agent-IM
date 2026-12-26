@@ -31,6 +31,7 @@ from adapters.base import (
     envelope_text,
     format_documents_for_prompt,
     format_review_for_prompt,
+    progress_heartbeat,
     register_adapter,
     review_auto_approve,
 )
@@ -181,10 +182,16 @@ class ClaudeCodeAdapter(AgentPlatformAdapter):
             {"channel_id": channel_id, "connector": "claude_code_cli"},
         )
         runner = self._runner or self._default_run
+        hb = asyncio.create_task(progress_heartbeat(
+            self.ctx, agent_id=agent_id, agent_name=agent_name,
+            channel_id=channel_id, connector="claude_code_cli",
+        ))
         try:
             _rc, stdout, stderr = await runner(args, prompt, workspace)
         except Exception as exc:
             raise AdapterError(f"claude CLI 执行失败: {exc}") from exc
+        finally:
+            hb.cancel()
 
         data = parse_claude_cli_output(stdout)
         if not data:

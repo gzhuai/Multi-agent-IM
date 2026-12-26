@@ -39,6 +39,7 @@ from adapters.base import (
     envelope_text,
     format_documents_for_prompt,
     format_review_for_prompt,
+    progress_heartbeat,
     register_adapter,
     review_auto_approve,
 )
@@ -205,12 +206,18 @@ class CodexAdapter(AgentPlatformAdapter):
         )
         runner = self._runner or self._default_run
         started = time.monotonic()
+        hb = asyncio.create_task(progress_heartbeat(
+            self.ctx, agent_id=agent_id, agent_name=agent_name,
+            channel_id=channel_id, connector="codex_cli",
+        ))
         try:
             rc, stdout, stderr = await runner(args, prompt, workspace)
         except AdapterError:
             raise
         except Exception as exc:
             raise AdapterError(f"codex CLI 执行失败: {exc}") from exc
+        finally:
+            hb.cancel()
         dur_s = max(0.0, time.monotonic() - started)
 
         last_message = ""

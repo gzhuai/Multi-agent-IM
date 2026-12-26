@@ -47,7 +47,7 @@ interface V3Store {
   approvalsByChannel: Record<string, ApprovalRequest[]>;
   feed: FeedItem[];
   agentActivity: Record<string, ActivityState>;
-  thinking: Record<string, { agentId: string; agentName: string }>;
+  thinking: Record<string, { agentId: string; agentName: string; startedAt?: number; detail?: string }>;
   wsConnected: boolean;
   toast: string | null;
   wsSend: ((payload: unknown) => void) | null;
@@ -100,6 +100,12 @@ function feedFromEvent(ev: AgentEvent): { text: string; tone: string } {
       return { text: `${name} 执行出错`, tone: "hot" };
     case "agent_started":
       return { text: `${name} 开始执行`, tone: "" };
+    case "working":
+    case "progress": {
+      const elapsed = typeof ev.payload?.elapsed_s === "number" ? Math.round(ev.payload.elapsed_s as number) : 0;
+      const stage = typeof ev.payload?.stage === "string" ? (ev.payload.stage as string) : "执行中";
+      return { text: `${name} · ${stage}${elapsed > 0 ? `（已等待 ${elapsed}s）` : ""}`, tone: "ok" };
+    }
     default:
       return { text: `${name} · ${ev.event}`, tone: "" };
   }
@@ -428,7 +434,19 @@ export const useV3Store = create<V3Store>((set, get) => ({
         const thinking = { ...s.thinking };
         const agentName = ev.agent_name || ev.agent_id;
         if (ev.event === "thinking" && channelId) {
-          thinking[channelId] = { agentId: ev.agent_id, agentName };
+          thinking[channelId] = {
+            agentId: ev.agent_id,
+            agentName,
+            startedAt: Date.now(),
+            detail: "正在理解与规划",
+          };
+        }
+        if ((ev.event === "working" || ev.event === "progress") && channelId) {
+          const cur = thinking[channelId];
+          if (cur && cur.agentId === ev.agent_id) {
+            const stage = typeof payload.stage === "string" ? payload.stage : "执行中";
+            thinking[channelId] = { ...cur, detail: stage };
+          }
         }
         if ((ev.event === "agent_done" || ev.event === "agent_error") && channelId) {
           if (thinking[channelId]?.agentId === ev.agent_id) delete thinking[channelId];
@@ -436,7 +454,7 @@ export const useV3Store = create<V3Store>((set, get) => ({
         const state =
           ev.event === "thinking"
             ? "thinking"
-            : ev.event === "tool_executing"
+            : ev.event === "tool_executing" || ev.event === "working" || ev.event === "progress"
               ? "working"
               : ev.event === "agent_done" || ev.event === "agent_error"
                 ? "conversation"

@@ -166,8 +166,25 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
 
   const [draft, setDraft] = useState("");
   const [pop, setPop] = useState<null | { kind: "mention" | "slash"; query: string }>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // 输入框随内容自动增高（最高 220px，超出内部滚动）
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [draft]);
+
+  // 思考中每秒刷新已等待时长
+  useEffect(() => {
+    if (!thinkingNow) return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [thinkingNow?.agentId, thinkingNow?.startedAt]);
 
   const owner = useMemo(
     () => employees.find((e) => e.id === settings?.owner_id),
@@ -443,7 +460,13 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
                   <i />
                   <i />
                 </span>
-                正在思考…
+                {thinkingNow.detail || "正在思考…"}
+                {thinkingNow.startedAt ? (
+                  <span className="typing-elapsed">
+                    {" "}
+                    · 已等待 {Math.max(0, Math.round((nowTick - thinkingNow.startedAt) / 1000))}s
+                  </span>
+                ) : null}
               </div>
             </div>
           </div>
