@@ -49,7 +49,7 @@ from adapters.docs import write_role_docs
 logger = logging.getLogger(__name__)
 
 DEFAULT_SANDBOX = "workspace-write"
-DEFAULT_TIMEOUT_S = 180.0
+DEFAULT_TIMEOUT_S = 600.0
 UNAVAILABLE_MSG = "本机未找到 codex CLI（codex --version 不可用）"
 
 RunnerFn = Callable[[list[str], str, str], Awaitable[tuple[int, str, str]]]

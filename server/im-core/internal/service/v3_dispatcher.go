@@ -58,9 +58,9 @@ type HTTPAdapterSender struct {
 	client  *http.Client
 }
 
-// NewHTTPAdapterSender 构造 HTTP 发送器。超时默认 180s（Claude Code 工人可能执行很久）。
+// NewHTTPAdapterSender 构造 HTTP 发送器。超时默认 900s（长任务/CLI 执行可能很久）。
 func NewHTTPAdapterSender(baseURL string, clients ...*http.Client) *HTTPAdapterSender {
-	c := &http.Client{Timeout: 180 * time.Second}
+	c := &http.Client{Timeout: 900 * time.Second}
 	if len(clients) > 0 && clients[0] != nil {
 		c = clients[0]
 	}

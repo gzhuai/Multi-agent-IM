@@ -49,7 +49,7 @@ from adapters.docs import write_role_docs
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TURNS = 4
-DEFAULT_TIMEOUT_S = 180.0
+DEFAULT_TIMEOUT_S = 900.0
 DEFAULT_AUTH_PROVIDER = "deepseek"
 UNAVAILABLE_MSG = "OpenClaw 未安装：未找到 openclaw CLI（openclaw --version 不可用）"
 
@@ -300,10 +300,11 @@ class OpenClawAdapter(AgentPlatformAdapter):
         ))
         try:
             rc, stdout, stderr = await runner(args, "", workspace)
-        except AdapterError:
-            raise
         except Exception as exc:
-            raise AdapterError(f"openclaw CLI 执行失败: {exc}") from exc
+            hb.cancel()
+            err = exc if isinstance(exc, AdapterError) else AdapterError(f"openclaw CLI 执行失败: {exc}")
+            await self.ctx.event(agent_id, agent_name, "agent_error", {"channel_id": channel_id, "error": str(err)[:300]})
+            raise err
         finally:
             hb.cancel()
         dur_s = max(0.0, time.monotonic() - started)
@@ -312,7 +313,9 @@ class OpenClawAdapter(AgentPlatformAdapter):
         text = parsed["text"]
         if rc != 0 and not text:
             detail = _ANSI_RE.sub("", (stderr or stdout or "")).strip()[:500]
-            raise AdapterError(f"openclaw CLI 退出码 {rc}: {detail}")
+            err = AdapterError(f"openclaw CLI 退出码 {rc}: {detail}")
+            await self.ctx.event(agent_id, agent_name, "agent_error", {"channel_id": channel_id, "error": str(err)[:300]})
+            raise err
         if not text:
             text = _ANSI_RE.sub("", stdout or stderr or "").strip()[:1000] or "（空输出）"
         if parsed["duration_ms"] > 0:

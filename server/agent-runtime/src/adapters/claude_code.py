@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TURNS = 4
 DEFAULT_PERMISSION_MODE = "acceptEdits"
-DEFAULT_TIMEOUT_S = 150.0
+DEFAULT_TIMEOUT_S = 600.0
 
 RunnerFn = Callable[[list[str], str, str], Awaitable[tuple[int, str, str]]]
 
