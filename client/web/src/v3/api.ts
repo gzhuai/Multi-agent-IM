@@ -18,6 +18,7 @@ import type {
   CreateEmployeeRequest,
   Employee,
   NudgeNowResult,
+  QuickPrompt,
   ReviewWorkflow,
 } from "./types";
 
@@ -143,6 +144,12 @@ export const api = {
     update: (id: string, body: { name?: string; content?: string }) =>
       put<ChannelDocument>(`/api/documents/${enc(id)}`, body),
     remove: (id: string) => del<{ ok: boolean }>(`/api/documents/${enc(id)}`),
+  },
+  quickPrompts: {
+    list: () => get<{ prompts: QuickPrompt[] }>("/api/quick-prompts").then((r) => r.prompts ?? []),
+    create: (body: { title: string; content: string; sort?: number }) =>
+      post<QuickPrompt>("/api/quick-prompts", body),
+    remove: (id: string) => del<{ ok: boolean }>(`/api/quick-prompts/${enc(id)}`),
   },
   reviews: {
     list: (channelId: string) =>

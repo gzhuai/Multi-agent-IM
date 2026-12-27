@@ -15,6 +15,7 @@ import type {
   ConversationSettings,
   Employee,
   FeedItem,
+  QuickPrompt,
   ReviewWorkflow,
   RouteInfo,
 } from "./types";
@@ -49,6 +50,7 @@ interface V3Store {
   agentActivity: Record<string, ActivityState>;
   thinking: Record<string, { agentId: string; agentName: string; startedAt?: number; detail?: string }>;
   wsConnected: boolean;
+  quickPrompts: QuickPrompt[];
   toast: string | null;
   wsSend: ((payload: unknown) => void) | null;
 
@@ -62,6 +64,9 @@ interface V3Store {
   pushSystemMessage: (channelId: string, text: string) => void;
 
   bootstrap: () => Promise<void>;
+  loadQuickPrompts: () => Promise<void>;
+  addQuickPrompt: (title: string, content: string) => Promise<boolean>;
+  removeQuickPrompt: (id: string) => Promise<void>;
   refreshEmployees: () => Promise<void>;
   refreshChannels: () => Promise<void>;
   selectChannel: (id: string) => Promise<void>;
@@ -134,6 +139,7 @@ export const useV3Store = create<V3Store>((set, get) => ({
   agentActivity: {},
   thinking: {},
   wsConnected: false,
+  quickPrompts: [],
   toast: null,
   wsSend: null,
 
@@ -175,12 +181,13 @@ export const useV3Store = create<V3Store>((set, get) => ({
     set({ booting: true, bootError: null });
     try {
       const userId = useAuthStore.getState().userId || DEV_USER_ID;
-      const [employees, templates, channels] = await Promise.all([
+      const [employees, templates, channels, quickPrompts] = await Promise.all([
         api.employees.list(),
         api.templates().catch(() => [] as ConfigTemplate[]),
         api.channels.list(userId).catch(() => [] as Channel[]),
+        api.quickPrompts.list().catch(() => [] as QuickPrompt[]),
       ]);
-      set({ employees, templates, channels });
+      set({ employees, templates, channels, quickPrompts });
       // 预取每个频道的设置（用于侧栏显示群主 / 选中时立即有标题）
       channels.forEach((c) => {
         api.conversation
@@ -196,6 +203,37 @@ export const useV3Store = create<V3Store>((set, get) => ({
       get().showToast(`加载失败：${errText(e)}`);
     } finally {
       set({ booting: false });
+    }
+  },
+
+  loadQuickPrompts: async () => {
+    try {
+      const quickPrompts = await api.quickPrompts.list();
+      set({ quickPrompts });
+    } catch {
+      // ignore
+    }
+  },
+
+  addQuickPrompt: async (title, content) => {
+    try {
+      const qp = await api.quickPrompts.create({ title, content });
+      set((s) => ({ quickPrompts: [...s.quickPrompts, qp] }));
+      get().showToast("已保存常见指令");
+      return true;
+    } catch (e) {
+      get().showToast(`保存失败：${errText(e)}`);
+      return false;
+    }
+  },
+
+  removeQuickPrompt: async (id) => {
+    try {
+      await api.quickPrompts.remove(id);
+      set((s) => ({ quickPrompts: s.quickPrompts.filter((p) => p.id !== id) }));
+      get().showToast("已删除常见指令");
+    } catch (e) {
+      get().showToast(`删除失败：${errText(e)}`);
     }
   },
 
@@ -300,6 +338,7 @@ export const useV3Store = create<V3Store>((set, get) => ({
       if (!msg || !msg.channel_id) return;
       const activeNow = get().activeChannelId;
       const countsUnread = msg.sender_type !== "human" && msg.sender_type !== "system";
+      const estTokens = Math.max(1, Array.from(msg.content || "").length) + 8;
       set((s) => {
         const thinking = { ...s.thinking };
         if (msg.sender_type === "agent" && thinking[msg.channel_id]?.agentId === msg.sender_id) {
@@ -311,6 +350,19 @@ export const useV3Store = create<V3Store>((set, get) => ({
               c.id === msg.channel_id ? { ...c, unread_count: (c.unread_count ?? 0) + 1 } : c,
             )
           : s.channels;
+        const curSettings = s.settingsByChannel[msg.channel_id];
+        const settingsByChannel = curSettings
+          ? {
+              ...s.settingsByChannel,
+              [msg.channel_id]: {
+                ...curSettings,
+                context_tokens: Math.min(
+                  curSettings.context_limit || 200000,
+                  (curSettings.context_tokens || 0) + estTokens,
+                ),
+              },
+            }
+          : s.settingsByChannel;
         return {
           messagesByChannel: {
             ...s.messagesByChannel,
@@ -318,6 +370,7 @@ export const useV3Store = create<V3Store>((set, get) => ({
           },
           thinking,
           channels,
+          settingsByChannel,
         };
       });
       if (countsUnread && activeNow === msg.channel_id) {
@@ -472,6 +525,16 @@ export const useV3Store = create<V3Store>((set, get) => ({
           feed: [{ id: localId("feed"), ts: Date.now(), text, tone }, ...s.feed].slice(0, 60),
         };
       });
+      if (ev.event === "agent_done" || ev.event === "agent_error") {
+        window.setTimeout(() => {
+          const cur = get().agentActivity[ev.agent_id];
+          if (cur && cur.state === "conversation" && Date.now() - cur.at >= 15000) {
+            set((s) => ({
+              agentActivity: { ...s.agentActivity, [ev.agent_id]: { state: "idle", at: Date.now() } },
+            }));
+          }
+        }, 15000);
+      }
       return;
     }
 

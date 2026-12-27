@@ -132,6 +132,8 @@ func main() {
 	documentSvc := service.NewDocumentService(pgStore)
 	documentHandler := handler.NewDocumentHandler(documentSvc)
 	reviewHandler := handler.NewReviewHandler(reviewSvc)
+	quickPromptSvc := service.NewQuickPromptService(pgStore)
+	quickPromptHandler := handler.NewQuickPromptHandler(quickPromptSvc)
 
 	// Routes
 	mux := http.NewServeMux()
@@ -172,6 +174,8 @@ func main() {
 	mux.HandleFunc("/api/documents/", documentHandler.ServeHTTP)
 	mux.HandleFunc("/api/reviews", reviewHandler.ServeHTTP)
 	mux.HandleFunc("/api/reviews/", reviewHandler.ServeHTTP)
+	mux.HandleFunc("/api/quick-prompts", quickPromptHandler.ServeHTTP)
+	mux.HandleFunc("/api/quick-prompts/", quickPromptHandler.ServeHTTP)
 
 	server := &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),

@@ -51,7 +51,15 @@ func (s *MessageService) PersistMessage(ctx context.Context, msg *domain.Message
 		msg.ID, msg.ChannelID, msg.SenderID, msg.SenderType,
 		contentJSON, msg.ReplyTo, metaJSON, msg.CreatedAt,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	// 近似累计上下文用量（中文字符≈1 token；每天可读的只是 UI 估算）
+	est := len([]rune(msg.Content)) + 8
+	_, _ = s.db.Pool().Exec(ctx,
+		`UPDATE channels SET context_tokens = LEAST(COALESCE(context_limit,200000), COALESCE(context_tokens,0) + $2)
+		 WHERE id = $1::uuid`, msg.ChannelID, est)
+	return nil
 }
 
 func isEmptyMeta(m *domain.MessageMeta) bool {

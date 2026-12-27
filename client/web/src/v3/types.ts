@@ -115,6 +115,13 @@ export interface ChatMessage {
   created_at?: string;
 }
 
+export interface QuickPrompt {
+  id: string;
+  title: string;
+  content: string;
+  sort?: number;
+}
+
 export interface ChannelDocument {
   id: string;
   channel_id: string;

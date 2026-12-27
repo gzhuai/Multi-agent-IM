@@ -190,7 +190,7 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
 
 export function ChatView({ onOpenProfile, onOpenModels }: Props) {
   const store = useV3Store();
-  const { activeChannelId, channels, employees, settingsByChannel, messagesByChannel, thinking, routeByMessage, approvalsByChannel, documentsByChannel } = store;
+  const { activeChannelId, channels, employees, settingsByChannel, messagesByChannel, thinking, routeByMessage, approvalsByChannel, documentsByChannel, quickPrompts } = store;
   const channel = channels.find((c) => c.id === activeChannelId) || null;
   const settings = activeChannelId ? settingsByChannel[activeChannelId] : undefined;
   const messages = activeChannelId ? messagesByChannel[activeChannelId] ?? [] : [];
@@ -198,7 +198,9 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
   const approvals = activeChannelId ? approvalsByChannel[activeChannelId] ?? [] : [];
 
   const [draft, setDraft] = useState("");
-  const [pop, setPop] = useState<null | { kind: "mention" | "slash"; query: string }>(null);
+  const [pop, setPop] = useState<null | { kind: "mention" | "slash" | "quick"; query: string }>(null);
+  const [qpTitle, setQpTitle] = useState("");
+  const [qpContent, setQpContent] = useState("");
   const [nowTick, setNowTick] = useState(() => Date.now());
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -368,6 +370,35 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
   const ann = settings?.announcement;
   const annDocs = documentsByChannel[channel.id]?.length ?? ann?.docs?.length ?? 0;
   const approvalOff = settings?.approval_mode === "off";
+  const applyQuickPrompt = (content: string) => {
+    const cur = draft.trim();
+    let filled = content;
+    if (filled.includes("{{输入}}")) {
+      filled = filled.split("{{输入}}").join(cur);
+    } else if (cur) {
+      filled = filled + "\n\n" + cur;
+    }
+    setDraft(filled);
+    setPop(null);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(filled.length, filled.length);
+      }
+    });
+  };
+  const saveQuickPrompt = async () => {
+    if (!qpTitle.trim() || !qpContent.trim()) {
+      useV3Store.getState().showToast("请填写指令名称和内容");
+      return;
+    }
+    const ok = await useV3Store.getState().addQuickPrompt(qpTitle.trim(), qpContent);
+    if (ok) {
+      setQpTitle("");
+      setQpContent("");
+    }
+  };
   const onToggleApproval = () => {
     void store.setApprovalMode(channel.id, approvalOff ? "always" : "off");
   };
@@ -555,6 +586,13 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
             <button className="tool-btn" onClick={() => insertTool("/")} title="/ 命令">
               <Icon name="slash" />
             </button>
+            <button
+              className="tool-btn-text"
+              onClick={() => setPop(pop?.kind === "quick" ? null : { kind: "quick", query: "" })}
+              title="常见指令（可保存/复用 prompt）"
+            >
+              常见
+            </button>
           </div>
           <button className="send-btn" onClick={() => void send()} title="发送（Enter）">
             <Icon name="send" />
@@ -573,6 +611,56 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
                   <span className="pr">{emp.role}</span>
                 </div>
               ))}
+            </div>
+          ) : null}
+          {pop && pop.kind === "quick" ? (
+            <div className="popover quick-pop">
+              <div className="pop-head">常见指令 · 点击填入输入框（{"{{输入}}"} 会代入当前已输入内容）</div>
+              <div className="quick-list">
+                {quickPrompts.length === 0 ? (
+                  <div className="side-panel-tip">暂无常见指令，在下方新增。</div>
+                ) : (
+                  quickPrompts.map((qp) => (
+                    <div key={qp.id} className="pop-item quick-item" onClick={() => applyQuickPrompt(qp.content)}>
+                      <div className="qi-body">
+                        <div className="qi-title">{qp.title}</div>
+                        <div className="qi-preview">{qp.content.replace(/\n/g, " ").slice(0, 90)}</div>
+                      </div>
+                      <button
+                        className="qi-del"
+                        title="删除这条常见指令"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void useV3Store.getState().removeQuickPrompt(qp.id);
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="quick-add">
+                <input
+                  className="input"
+                  placeholder="指令名称，例如：给问渠装技能"
+                  value={qpTitle}
+                  onChange={(e) => setQpTitle(e.target.value)}
+                />
+                <textarea
+                  className="input"
+                  rows={2}
+                  placeholder={'指令内容：可直接写 prompt；用 {{输入}} 占位你输入框里的链接/文档地址'}
+                  value={qpContent}
+                  onChange={(e) => setQpContent(e.target.value)}
+                />
+                <div className="quick-add-foot">
+                  <span className="hint">用法：先在输入框粘贴链接/内容，再点「常见」选指令，或直接选指令后替换 {"{{输入}}"}</span>
+                  <button className="btn btn-soft" onClick={() => void saveQuickPrompt()}>
+                    保存为常见指令
+                  </button>
+                </div>
+              </div>
             </div>
           ) : null}
           {pop && pop.kind === "slash" && slashItems.length > 0 ? (

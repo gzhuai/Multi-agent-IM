@@ -155,6 +155,16 @@ type DocumentReview struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+// QuickPrompt 是「常见指令」快捷 prompt 模板。
+type QuickPrompt struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Content   string    `json:"content"`
+	Sort      int       `json:"sort"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 // ChannelDocument 是项目组文档库 / 共享工作区里的一份文档（群公告文档真实内容）。
 type ChannelDocument struct {
 	ID        string    `json:"id"`
