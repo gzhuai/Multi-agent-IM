@@ -30,6 +30,14 @@ from adapters.local_dev import LocalDevAdapter
 from adapters.openclaw import OpenClawAdapter, parse_openclaw_agent_output
 from adapters.hermes import HermesAdapter, parse_hermes_cli_output
 from adapters.codex import CodexAdapter, parse_codex_exec_output
+from adapters.deepseek_harness import (
+    DEFAULT_DSH_BIN,
+    DEFAULT_PERMISSION_MODE,
+    DEFAULT_PROFILE,
+    DEFAULT_TIMEOUT_S,
+    UNAVAILABLE_MSG,
+    parse_dsh_headless_output,
+)
 
 
 # ── 测试工具 ──────────────────────────────────────────────────────────────────
@@ -1485,3 +1493,63 @@ async def test_local_dev_includes_review_material_in_system_prompt(tmp_path):
     await adapter.send({"agent_id": "emp_r"}, env)
     assert "评审工作流材料" in seen["sys"]
     assert "文档全文内容XYZ" in seen["sys"]
+
+
+# ── DeepSeek Harness（DSH，v3.1）：`dsh --profile headless --json` 输出解析 ─────
+
+def test_parse_dsh_headless_output():
+    assert DEFAULT_DSH_BIN == "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+    assert DEFAULT_PROFILE == "headless"
+    assert DEFAULT_PERMISSION_MODE == "workspace-write"
+    assert DEFAULT_TIMEOUT_S == 1800.0
+    assert "dsh" in UNAVAILABLE_MSG
+
+    session_id = "session-dd5f9086-588d-45f5-bfd2-ed2c55612bef"
+    stdout = "\n".join([
+        json.dumps({"type": "session", "sessionId": session_id}),
+        json.dumps({"type": "status", "phase": "run_start"}),
+        json.dumps({"type": "status", "phase": "step_start", "step": 1}),
+        json.dumps({"type": "thinking", "text": "用户要求只回复两个字：收到"}),
+        json.dumps({"type": "text", "text": "收到"}),
+        json.dumps({"type": "status", "phase": "step_end", "step": 1,
+                    "usage": {"inputTokens": 6000, "outputTokens": 112, "totalTokens": 6112}}),
+        json.dumps({"type": "status", "phase": "run_end"}),
+        json.dumps({"type": "final", "sessionId": session_id,
+                    "reason": {"kind": "completed"}, "text": "收到"}),
+    ])
+    out = parse_dsh_headless_output(stdout)
+    assert out["text"] == "收到"
+    assert out["session_id"] == session_id
+    assert out["usage"]["totalTokens"] == 6112
+    assert out["reason"] == "completed"
+
+    # 无 final：拼接 text 片段，session 来自 session 行
+    no_final = "\n".join([
+        json.dumps({"type": "session", "sessionId": "session-abc"}),
+        json.dumps({"type": "text", "text": "第一段"}),
+        json.dumps({"type": "text", "text": "第二段"}),
+    ])
+    out2 = parse_dsh_headless_output(no_final)
+    assert out2["text"] == "第一段\n第二段"
+    assert out2["session_id"] == "session-abc"
+    assert out2["reason"] == ""
+
+    # final.text 为空时回退到收集的 text 片段
+    empty_final = "\n".join([
+        json.dumps({"type": "text", "text": "拼接内容"}),
+        json.dumps({"type": "final", "sessionId": "session-x",
+                    "reason": {"kind": "completed"}, "text": ""}),
+    ])
+    out3 = parse_dsh_headless_output(empty_final)
+    assert out3["text"] == "拼接内容"
+    assert out3["session_id"] == "session-x"
+
+    # 非 JSON / ANSI 行忽略
+    noisy = "\x1b[32m[info]\x1b[0m booting\n" + json.dumps({"type": "text", "text": "完成"})
+    assert parse_dsh_headless_output(noisy)["text"] == "完成"
+    ansi_json = "\x1b[32m" + json.dumps({"type": "text", "text": "彩色"}) + "\x1b[0m\n"
+    assert parse_dsh_headless_output(ansi_json)["text"] == "彩色"
+
+    assert parse_dsh_headless_output("not json\n") == {
+        "text": "", "session_id": "", "usage": {}, "reason": "",
+    }
