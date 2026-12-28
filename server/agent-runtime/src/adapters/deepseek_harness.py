@@ -10,15 +10,19 @@ session / status / thinking / text / final。
 - provision 在 workspace 写出 SOUL.md / 角色文档
 - 执行前默认走审批往返（placement.config.require_approval=false
   或 DSH_REQUIRE_APPROVAL=0 可关闭）
+- 会话连续性：按（员工 × 频道）持久化 session_id，续聊时传 `--session-id`；
+  旧 session 失效时去掉该参数重跑一次
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
+import tempfile
 import time
 from typing import Any, Awaitable, Callable
 
@@ -55,6 +59,8 @@ DEFAULT_TIMEOUT_S = 1800.0
 UNAVAILABLE_MSG = "本机未找到 DeepSeek Harness CLI（dsh 不可用）"
 
 RunnerFn = Callable[[list[str], str, str], Awaitable[tuple[int, str, str]]]
+
+logger = logging.getLogger(__name__)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
@@ -97,6 +103,50 @@ def parse_dsh_headless_output(stdout: str) -> dict[str, Any]:
                 reason = str(raw_reason)
     text = final_text or "\n".join(texts).strip()
     return {"text": text, "session_id": session_id, "usage": usage, "reason": reason}
+
+
+# ── 会话状态（员工 × 频道）────────────────────────────────────────────────────
+
+def _session_state_path(data_dir: str, agent_id: str) -> str:
+    return os.path.join(data_dir, "deepseek_harness", agent_id, "sessions.json")
+
+
+def load_session_state(data_dir: str, agent_id: str) -> dict[str, str]:
+    """读取 `<data_dir>/deepseek_harness/<agent_id>/sessions.json`（不存在/损坏 → {}）。"""
+    try:
+        with open(_session_state_path(data_dir, agent_id), encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(channel_id): sid
+        for channel_id, sid in raw.items()
+        if isinstance(sid, str) and sid
+    }
+
+
+def save_session_state(data_dir: str, agent_id: str, state: dict[str, str]) -> None:
+    """原子写入会话状态（临时文件 + os.replace）；失败只记日志不抛。"""
+    path = _session_state_path(data_dir, agent_id)
+    tmp_path = ""
+    try:
+        directory = os.path.dirname(path)
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix="sessions.", suffix=".tmp", dir=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.replace(tmp_path, path)
+        tmp_path = ""
+    except Exception as exc:
+        logger.warning("save session state failed (%s): %s", agent_id, exc)
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 @register_adapter("deepseek_harness")
@@ -235,13 +285,18 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
                 await self.ctx.reply(build_reply(envelope, agent_id, agent_name, reply_text))
                 return {"dispatched": False, "approved": False, "reply_text": reply_text}
 
+        session_state = load_session_state(self.ctx.data_dir, agent_id)
+        sid = session_state.get(channel_id, "")
+
         dsh = self.resolve_dsh_bin() or "dsh"
-        args = [
+        base_args = [
             dsh, "--profile", profile, "--json",
             "--permission-mode", permission_mode,
             "--approval-policy", "never",
         ]
-        # 会话延续（Task 4）：在此插入 ["--session-id", sid] 参数
+        args = list(base_args)
+        if sid:
+            args.extend(["--session-id", sid])
         args.append(prompt)
 
         await self.ctx.event(
@@ -255,29 +310,40 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
 
             runner = _run
 
-        started = time.monotonic()
-        hb = asyncio.create_task(progress_heartbeat(
-            self.ctx, agent_id=agent_id, agent_name=agent_name,
-            channel_id=channel_id, connector="deepseek_harness",
-        ))
-        try:
-            rc, stdout, stderr = await runner(args, "", workspace)
-        except AdapterError:
-            raise
-        except Exception as exc:
-            raise AdapterError(f"dsh CLI 执行失败: {exc}") from exc
-        finally:
-            hb.cancel()
-        dur_s = max(0.0, time.monotonic() - started)
+        async def _run_once(run_args: list[str]) -> tuple[int, str, str]:
+            hb = asyncio.create_task(progress_heartbeat(
+                self.ctx, agent_id=agent_id, agent_name=agent_name,
+                channel_id=channel_id, connector="deepseek_harness",
+            ))
+            try:
+                return await runner(run_args, "", workspace)
+            except AdapterError:
+                raise
+            except Exception as exc:
+                raise AdapterError(f"dsh CLI 执行失败: {exc}") from exc
+            finally:
+                hb.cancel()
 
+        started = time.monotonic()
+        rc, stdout, stderr = await _run_once(args)
         parsed = parse_dsh_headless_output(stdout)
         text = parsed["text"]
+        if sid and rc != 0 and not text:
+            # 旧 session 失效：去掉 --session-id 重跑一次（仅一次）
+            rc, stdout, stderr = await _run_once([*base_args, prompt])
+            parsed = parse_dsh_headless_output(stdout)
+            text = parsed["text"]
+        dur_s = max(0.0, time.monotonic() - started)
+
         if rc != 0 and not text:
             detail = _ANSI_RE.sub("", (stderr or stdout or "")).strip()[:500]
             raise AdapterError(f"dsh CLI 退出码 {rc}: {detail}")
         if not text:
             text = "（空输出）"
         session_id = parsed["session_id"]
+        if session_id and session_id != sid:
+            session_state[channel_id] = session_id
+            save_session_state(self.ctx.data_dir, agent_id, session_state)
 
         target = f"session {session_id}" if session_id else f"profile {profile}"
         tool_blocks = [{

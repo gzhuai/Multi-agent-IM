@@ -37,7 +37,9 @@ from adapters.deepseek_harness import (
     DEFAULT_TIMEOUT_S,
     UNAVAILABLE_MSG,
     DeepSeekHarnessAdapter,
+    load_session_state,
     parse_dsh_headless_output,
+    save_session_state,
 )
 
 
@@ -1894,3 +1896,114 @@ async def test_dsh_runner_error(tmp_path):
     placement["config"]["require_approval"] = False
     with pytest.raises(AdapterError):
         await adapter.send(placement, make_envelope("hi", emp_id="emp_dsh"))
+
+
+# ── DeepSeekHarnessAdapter（DSH）会话连续性：员工 × 频道 ────────────────────────
+
+async def test_dsh_session_reused_per_channel(tmp_path):
+    calls = []
+    session_ids = ["s1", "s1", "s3"]
+
+    async def session_runner(args, stdin_text, cwd):
+        calls.append(list(args))
+        return 0, _dsh_ndjson(session=session_ids[len(calls) - 1]), ""
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=session_runner, dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws"),
+    })
+    placement["config"]["require_approval"] = False
+
+    r1 = await adapter.send(
+        placement, make_envelope("第一句", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert r1["dispatched"] is True
+    assert r1["session_id"] == "s1"
+    assert "--session-id" not in calls[0]
+
+    r2 = await adapter.send(
+        placement, make_envelope("第二句", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert r2["session_id"] == "s1"
+    idx = calls[1].index("--session-id")
+    assert calls[1][idx + 1] == "s1"
+    assert calls[1][-1] != "s1"  # prompt 仍在参数末尾
+
+    # 换到另一个频道：不复用 g_album 的 session
+    r3 = await adapter.send(
+        placement, make_envelope("别的频道", channel_id="g_other", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert r3["session_id"] == "s3"
+    assert "--session-id" not in calls[2]
+
+    state_path = os.path.join(ctx.data_dir, "deepseek_harness", "emp_dsh", "sessions.json")
+    with open(state_path, encoding="utf-8") as f:
+        assert json.load(f) == {"g_album": "s1", "g_other": "s3"}
+    assert load_session_state(ctx.data_dir, "emp_dsh") == {"g_album": "s1", "g_other": "s3"}
+
+
+async def test_dsh_stale_session_retries_without_session_id(tmp_path):
+    calls = []
+    ctx, _, replies = make_ctx(tmp_path)
+    save_session_state(ctx.data_dir, "emp_dsh", {"g_album": "s_old"})
+
+    async def stale_then_ok(args, stdin_text, cwd):
+        calls.append(list(args))
+        if "--session-id" in args:
+            assert args[args.index("--session-id") + 1] == "s_old"
+            return 1, "", "unknown session"
+        return 0, _dsh_ndjson(text="重新开始", session="s_new"), ""
+
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=stale_then_ok, dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws"),
+    })
+    placement["config"]["require_approval"] = False
+
+    result = await adapter.send(
+        placement, make_envelope("继续", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "重新开始"
+    assert result["session_id"] == "s_new"
+    assert len(calls) == 2
+    assert "--session-id" in calls[0]
+    assert "--session-id" not in calls[1]
+    assert replies[0]["content"] == "重新开始"
+
+    state_path = os.path.join(ctx.data_dir, "deepseek_harness", "emp_dsh", "sessions.json")
+    with open(state_path, encoding="utf-8") as f:
+        assert json.load(f) == {"g_album": "s_new"}
+    assert load_session_state(ctx.data_dir, "emp_dsh") == {"g_album": "s_new"}
+
+
+async def test_dsh_session_state_survives_corrupt_file(tmp_path):
+    calls = []
+    ctx, _, replies = make_ctx(tmp_path)
+    state_dir = os.path.join(ctx.data_dir, "deepseek_harness", "emp_dsh")
+    os.makedirs(state_dir, exist_ok=True)
+    with open(os.path.join(state_dir, "sessions.json"), "w", encoding="utf-8") as f:
+        f.write("not-json")
+
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=_fake_dsh_runner(calls=calls), dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws"),
+    })
+    placement["config"]["require_approval"] = False
+
+    result = await adapter.send(
+        placement, make_envelope("hi", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "收到，任务完成。"
+    assert len(calls) == 1
+    assert "--session-id" not in calls[0]
+    assert replies[0]["content"] == "收到，任务完成。"
+    assert load_session_state(ctx.data_dir, "emp_dsh") == {"g_album": "session-dd5f9086"}
