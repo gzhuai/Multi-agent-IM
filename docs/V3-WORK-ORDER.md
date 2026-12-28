@@ -341,6 +341,8 @@ class AgentPlatformAdapter(Protocol):
 
 | 2026-12-28 | **feat(v3.1): 阶段汇报卡片 + Hermes 汇报噪音/轮次上限修复** | 针对问渠阶段汇报「像散文、编号混乱、每轮重复长清单」：① 平台约定 `stage_report_hint` 加入全部适配器 prompt：任务未完成/待确认/被打断时输出固定格式 `【阶段汇报】`（状态 / 本轮进展 / 关键结论·证据 / 下一步 / 需要你决定），要求只写本轮新增、≤12 行、不贴 diff 与完整清单；② 前端 `parseStageReport` + `StageReportCard`（状态徽章按 进行中/待你确认/卡住/已完成 着色，卡片展示 + 查看原文），ChatView 自动识别渲染；③ Hermes `display.inline_diffs=false`（4 个 profile）+ `parse_hermes_cli_output` 清洗 `┊ review diff` 等工具预览行，避免 diff 串进 IM 消息；④ Hermes `max_turns`：问渠 4→16、其余 3 人 4→12（解决「工具轮次用尽、本轮未落盘」反复出现）。测试：Web 18 passed + build、Python 221 passed, 6 skipped；实测 Hermes 写文件后输出无 diff 噪音；平台已重启 |
 
+| 2026-12-28 | **feat(v3.1): DeepSeek Harness（DSH）适配器 + 真机 E2E** | 新增平台 `deepseek_harness`（Go `domain.PlatformDeepSeekHarness` / 前端平台选项 / 创建员工校验并视为真实执行工人 `is_real_worker=true`）；`adapters/deepseek_harness.py`：`dsh --profile headless --json --permission-mode workspace-write --approval-policy never <prompt>`，`parse_dsh_headless_output` 解析 NDJSON（session/text/status/final；未知事件忽略），provision 写 SOUL.md、默认执行前走审批往返（拒绝回「操作未获人类批准」）、未装 CLI 返回 unavailable；会话连续性按（员工×频道）持久化 `sessions.json`（原子写），旧 session 失效自动去 `--session-id` 重试一次；回复带 `dsh headless · session <id>` 工具卡 + `real:true`。真机：① Adapter Host 直连（临时员工 UUID + 默认 require_approval=true）：`GET /api/approvals` 看到 `dsh headless` 待审批 → `POST /api/approvals/{id}` 批准 → 真实 `dsh` 0.2.2-rc.5 回复「收到」，session `session-2cc2bca6-…`，`sessions.json` 落盘；② 正式员工「DSH 分析员」（`POST /api/employees`，不填 workspace → 默认 `data/adapters/deepseek_harness/<id>/workspace`，加入「研究组」）：`@DSH 分析员 只回复：收到` → 回复「收到」落库（`sender_id=员工 ID`、`meta.tool_blocks=[{name:"dsh headless", target:"session session-44fd95cf-…", status:"2.4s"}]`、`real:true`），Redis `agent:<id>:events` / `channel:<id>:events` 收到 `thinking` + `agent_done`，`sessions.json` 记录「研究组 → session」。顺带修复 `scripts/run-v3-daemon.sh`：`set -u` 下 source `~/.zshrc` 会因 `_WORKBUDDY_NODE_BIN` 未定义中断，LaunchAgent 启动的 Adapter Host 拿不到 `DEEPSEEK_API_KEY`（dsh 报 401）；改为 source 期间临时 `set +u`。测试：Python **236 passed, 6 skipped**；Go im-core `go test ./... -short` 全绿；Web **18 passed** + build |
+
 **联调后待办（v3.1）**：
 - [x] 审批往返（v3.1 完成，见上）
 - [x] 审批列表刷新恢复 + 私聊 + 未读数（v3.1 完成，见上）
@@ -352,6 +354,7 @@ class AgentPlatformAdapter(Protocol):
 - [x] Hermes 适配器（v3.1 完成，见上；支持多员工）
 - [x] OpenClaw 真实联调（v3.1 完成，见上；支持多员工）
 - [x] Codex 适配器（v3.1 完成；真机 E2E 待 provider 恢复）
+- [x] DeepSeek Harness（DSH）适配器（v3.1 完成，见上；真机 E2E 通过）
 - [x] 审批记录 DB 持久化 + 成员状态持久化（v3.1 完成）
 - [ ] 前端「新建项目组」联调确认（PATCH `/api/conversations/{id}` 设 owner/公告已就绪）；成员状态改用最近 agent_event 判断（当前 idle 逻辑够用）
 - [x] 开放接口 JWT 鉴权（v3.1 完成，见上；im-core :8080 仍为开发直连端口）
