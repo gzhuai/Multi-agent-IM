@@ -64,6 +64,28 @@ logger = logging.getLogger(__name__)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
+_SESSION_MISSING_MARKERS = (
+    "omit --session-id",
+    "unknown session",
+    "session not found",
+    "no such session",
+)
+
+
+def _is_executable_file(path: str) -> bool:
+    try:
+        return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+    except OSError:  # pragma: no cover - defensive
+        return False
+
+
+def _is_stale_session_error(stdout: str, stderr: str) -> bool:
+    """判断 dsh 失败输出是否表示旧 session 不存在（仅此时才去掉 --session-id 重试）。"""
+    combined = _ANSI_RE.sub("", f"{stdout or ''}\n{stderr or ''}").lower()
+    if any(marker in combined for marker in _SESSION_MISSING_MARKERS):
+        return True
+    return "does not exist" in combined and "session" in combined
+
 
 def parse_dsh_headless_output(stdout: str) -> dict[str, Any]:
     """解析 `dsh --profile headless --json` 的 NDJSON 输出。"""
@@ -170,22 +192,23 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
         self.timeout_s = timeout_s
 
     def _resolve_explicit(self, candidate: str) -> str:
-        """解析显式指定的 dsh 路径（必须可用；bare 命令名走 which）。"""
+        """解析显式指定的 dsh 路径（必须可执行；bare 命令名走 which）。"""
         candidate = (candidate or "").strip()
         if not candidate:
             return ""
         if os.path.isfile(candidate):
-            return candidate
+            return candidate if os.access(candidate, os.X_OK) else ""
         if os.sep not in candidate and (os.altsep is None or os.altsep not in candidate):
             try:
                 found = self._which(candidate)
             except Exception:  # pragma: no cover - defensive
                 found = None
-            return str(found or "")
+            found_path = str(found or "")
+            return found_path if _is_executable_file(found_path) else ""
         return ""
 
     def resolve_dsh_bin(self) -> str:
-        """按 env DSH_BIN → dsh_bin → which("dsh") → DEFAULT_DSH_BIN（存在）解析 CLI 路径。"""
+        """按 env DSH_BIN → dsh_bin → which("dsh") → DEFAULT_DSH_BIN（存在且可执行）解析 CLI 路径。"""
         env_bin = (os.getenv("DSH_BIN") or "").strip()
         if env_bin:
             return self._resolve_explicit(env_bin)
@@ -197,8 +220,10 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
         except Exception:  # pragma: no cover - defensive
             found = None
         if found:
-            return str(found)
-        if os.path.isfile(DEFAULT_DSH_BIN):
+            found_path = str(found)
+            if _is_executable_file(found_path):
+                return found_path
+        if _is_executable_file(DEFAULT_DSH_BIN):
             return DEFAULT_DSH_BIN
         return ""
 
@@ -223,6 +248,31 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
             written = write_role_docs(workspace, spec)
         except OSError as exc:
             raise AdapterError(f"cannot write workspace: {exc}") from exc
+        # im-core 将 placement.config 嵌套在 spec["config"] 下发；顶层 spec 键优先覆盖。
+        prev_cfg = spec.get("config") if isinstance(spec.get("config"), dict) else {}
+        profile = spec.get("dsh_profile") or prev_cfg.get("dsh_profile") or DEFAULT_PROFILE
+        permission_mode = (
+            spec.get("permission_mode")
+            or prev_cfg.get("permission_mode")
+            or DEFAULT_PERMISSION_MODE
+        )
+        if "require_approval" in spec:
+            require_approval = spec.get("require_approval")
+        else:
+            require_approval = prev_cfg.get("require_approval", True)
+        timeout_s = (
+            spec.get("timeout_s")
+            if spec.get("timeout_s") is not None
+            else prev_cfg.get("timeout_s")
+        )
+        config: dict[str, Any] = {
+            "dsh_profile": profile,
+            "permission_mode": permission_mode,
+            "require_approval": require_approval,
+            "docs": written,
+        }
+        if timeout_s is not None:
+            config["timeout_s"] = timeout_s
         return {
             "agent_id": agent_id,
             "platform": "deepseek_harness",
@@ -230,12 +280,7 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
             "workspace": workspace,
             "channels": spec.get("channels") or ["内部 IM"],
             "status": "active",
-            "config": {
-                "dsh_profile": spec.get("dsh_profile") or DEFAULT_PROFILE,
-                "permission_mode": spec.get("permission_mode") or DEFAULT_PERMISSION_MODE,
-                "require_approval": spec.get("require_approval", True),
-                "docs": written,
-            },
+            "config": config,
         }
 
     # ── 消息 ────────────────────────────────────────────────────
@@ -252,7 +297,10 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
         cfg = placement.get("config") or {}
         profile = str(cfg.get("dsh_profile") or DEFAULT_PROFILE)
         permission_mode = str(cfg.get("permission_mode") or DEFAULT_PERMISSION_MODE)
-        timeout_s = float(cfg.get("timeout_s") or self.timeout_s)
+        try:
+            timeout_s = float(cfg.get("timeout_s") or self.timeout_s)
+        except (TypeError, ValueError):
+            timeout_s = float(self.timeout_s)
         workspace = str(placement.get("workspace") or os.path.join(
             self.ctx.data_dir, "deepseek_harness", agent_id, "workspace",
         ))
@@ -324,20 +372,36 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
             finally:
                 hb.cancel()
 
+        async def _emit_agent_error(err: Exception) -> None:
+            await self.ctx.event(
+                agent_id, agent_name, "agent_error",
+                {"channel_id": channel_id, "error": str(err)[:300]},
+            )
+
         started = time.monotonic()
-        rc, stdout, stderr = await _run_once(args)
-        parsed = parse_dsh_headless_output(stdout)
-        text = parsed["text"]
-        if sid and rc != 0 and not text:
-            # 旧 session 失效：去掉 --session-id 重跑一次（仅一次）
-            rc, stdout, stderr = await _run_once([*base_args, prompt])
+        try:
+            rc, stdout, stderr = await _run_once(args)
             parsed = parse_dsh_headless_output(stdout)
             text = parsed["text"]
+            if sid and rc != 0 and not text and _is_stale_session_error(stdout, stderr):
+                # 旧 session 失效：去掉 --session-id 重跑一次（仅一次）
+                rc, stdout, stderr = await _run_once([*base_args, prompt])
+                parsed = parse_dsh_headless_output(stdout)
+                text = parsed["text"]
+        except AdapterError as exc:
+            await _emit_agent_error(exc)
+            raise
+        except Exception as exc:
+            err = AdapterError(f"dsh CLI 执行失败: {exc}")
+            await _emit_agent_error(err)
+            raise err from exc
         dur_s = max(0.0, time.monotonic() - started)
 
         if rc != 0 and not text:
             detail = _ANSI_RE.sub("", (stderr or stdout or "")).strip()[:500]
-            raise AdapterError(f"dsh CLI 退出码 {rc}: {detail}")
+            err = AdapterError(f"dsh CLI 退出码 {rc}: {detail}")
+            await _emit_agent_error(err)
+            raise err
         if not text:
             text = "（空输出）"
         session_id = parsed["session_id"]
@@ -429,7 +493,7 @@ class DeepSeekHarnessAdapter(AgentPlatformAdapter):
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
             )
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, PermissionError) as exc:
             raise AdapterUnavailableError(UNAVAILABLE_MSG) from exc
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
