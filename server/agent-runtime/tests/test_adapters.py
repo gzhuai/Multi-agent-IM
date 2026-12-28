@@ -21,6 +21,7 @@ from adapters.base import (
     envelope_target,
     envelope_text,
     make_event,
+    requester_report_hint,
 )
 from adapters.claude_code import ClaudeCodeAdapter, parse_claude_cli_output
 from adapters.docs import build_soul_md, safe_doc_name, write_role_docs
@@ -451,6 +452,32 @@ async def test_openclaw_send_success_args_and_prompt(tmp_path, monkeypatch):
     assert reply["meta"]["real"] is True
     assert reply["meta"]["tool_blocks"][0]["name"] == "openclaw agent"
     assert "oc-session-1" in reply["meta"]["tool_blocks"][0]["target"]
+    assert [e["event"] for e in events] == ["thinking", "agent_done"]
+
+
+async def test_openclaw_empty_payloads_skips_reply(tmp_path, monkeypatch):
+    """OpenClaw 返回空 payloads（如 agent 选择 NO_REPLY / 只做工具调用）时不要回传原始 JSON。"""
+    monkeypatch.delenv("OPENCLAW_BASE_URL", raising=False)
+    empty = json.dumps({
+        "payloads": [],
+        "meta": {
+            "durationMs": 100,
+            "agentMeta": {"sessionId": "oc-session-empty", "provider": "deepseek", "model": "deepseek-v4-flash"},
+        },
+    })
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = OpenClawAdapter(
+        ctx, which=lambda _n: None, runner=_fake_oc_runner(output=empty),
+        state_dir=str(tmp_path / "oc"), api_key="sk-test",
+    )
+    placement = await adapter.provision({"agent_id": "emp_oc", "name": "索菲娅", "workspace": str(tmp_path / "ws_oc")})
+    placement["config"]["require_approval"] = False
+
+    result = await adapter.send(placement, make_envelope("系统提示", emp_id="emp_oc", emp_name="索菲娅"))
+    assert result["dispatched"] is True
+    assert result["reply_text"] == ""
+    assert result.get("empty_reply") is True
+    assert replies == [], "空 payloads 不应把原始 CLI JSON 当成员工消息发到频道"
     assert [e["event"] for e in events] == ["thinking", "agent_done"]
 
 
@@ -900,6 +927,52 @@ async def test_local_dev_uses_soul_from_envelope_when_file_missing(tmp_path):
     assert "铁腕但温柔的项目经理" in seen["sys"]
 
 
+# ── 员工间接力：完成回报派活人（@ 派活人）────────────────────────────────────
+
+def test_requester_report_hint_only_for_agent_sender():
+    human_env = make_envelope("hi")
+    assert requester_report_hint(human_env) == ""
+    assert requester_report_hint({**human_env, "from": {"type": "human", "id": "u1", "name": "郜老师"}}) == ""
+    agent_env = {**human_env, "from": {"type": "agent", "id": "emp_sofia", "name": "索菲娅"}}
+    hint = requester_report_hint(agent_env)
+    assert "@索菲娅" in hint and "汇报" in hint
+
+
+def test_adapters_prompt_includes_requester_hint(tmp_path):
+    env = make_envelope("核对一下合计", emp_id="emp_data", emp_name="雅典娜")
+    env["from"] = {"type": "agent", "id": "emp_sofia", "name": "索菲娅"}
+    ws = str(tmp_path)
+    for prompt in (
+        OpenClawAdapter._build_prompt(env, ws),
+        HermesAdapter._build_prompt(env, ws),
+        ClaudeCodeAdapter._build_prompt(env),
+        CodexAdapter._build_prompt(env, ws),
+    ):
+        assert "@索菲娅" in prompt
+        assert "汇报" in prompt
+        # 平台约定：结项时输出固定格式的【结项汇报】卡片
+        assert "【结项汇报】" in prompt
+        assert "产出位置" in prompt
+        assert "待排版内容" in prompt
+        # 协作约定：不要用脚本直连 ingest 重复派活
+        assert "不要用脚本" in prompt
+
+
+async def test_local_dev_prompt_includes_requester_hint(tmp_path):
+    seen = {}
+
+    async def fake_llm(system_prompt, messages):
+        seen["sys"] = system_prompt
+        return "收到"
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = LocalDevAdapter(ctx, llm_fn=fake_llm)
+    env = make_envelope("交给你", emp_id="emp_x", emp_name="盖茨")
+    env["from"] = {"type": "agent", "id": "emp_sofia", "name": "索菲娅"}
+    await adapter.send({"agent_id": "emp_x"}, env)
+    assert "@索菲娅" in seen["sys"]
+
+
 # ── HermesAdapter（v3.1 联调）：本机 hermes CLI 真实员工（一员工一 profile）─────
 
 def test_parse_hermes_cli_output():
@@ -909,6 +982,19 @@ def test_parse_hermes_cli_output():
     assert out["session_id"] == "20261224_164542_e122da"
     assert parse_hermes_cli_output("\x1b[32m完成\x1b[0m")["text"] == "完成"
     assert parse_hermes_cli_output("") == {"text": "", "session_id": ""}
+    # Hermes CLI 的本地 diff 预览 / 工具进度行不应混进最终回复
+    noisy = (
+        "  ┊ review diff\n"
+        "a//Users/x/SKILL.md → b//Users/x/SKILL.md\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-旧内容\n"
+        "+新内容\n"
+        " 上下文行\n"
+        "实际回复第一行\n"
+        "  ┊ 💻 $ ls\n"
+        "实际回复第二行\n"
+    )
+    assert parse_hermes_cli_output(noisy)["text"] == "实际回复第一行\n实际回复第二行"
 
 
 def test_hermes_registered():

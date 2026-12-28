@@ -22,6 +22,7 @@ var (
 	ErrChannelNotFound  = errors.New("channel not found")
 	ErrUnsupportedOp    = errors.New("unsupported context op")
 	ErrArchiveNotFound  = errors.New("archive not found")
+	ErrEmployeeBusy     = errors.New("employee is busy")
 )
 
 // EmployeeStore 是员工 / 安置的持久化接口（由 *repository.PostgresStore 实现，测试可用内存假实现）。

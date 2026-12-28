@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,6 +102,11 @@ type V3Dispatcher struct {
 	events      ChannelEventSink
 	chains      *ChainRegistry
 	recentLimit int
+
+	// 同一员工同一时刻只跑一轮（不同员工互不阻塞、可并行）；避免同一
+	// OpenClaw/Hermes session 被并发写坏，也避免督促巡检在员工执行中叠任务。
+	lockMu   sync.Mutex
+	empLocks map[string]*sync.Mutex
 }
 
 // NewV3Dispatcher 构造调度器。sink/events 可为 nil（仅测试用），chains 可省略（自动新建）。
@@ -111,16 +117,33 @@ func NewV3Dispatcher(store V3DispatchStore, sender AdapterSender, sink MessageSi
 	}
 	return &V3Dispatcher{
 		store: store, sender: sender, sink: sink, events: events, chains: reg, recentLimit: 10,
+		empLocks: make(map[string]*sync.Mutex),
 	}
+}
+
+// employeeLock 返回某个员工的执行锁（懒创建）。
+func (d *V3Dispatcher) employeeLock(employeeID string) *sync.Mutex {
+	d.lockMu.Lock()
+	defer d.lockMu.Unlock()
+	if d.empLocks == nil {
+		d.empLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := d.empLocks[employeeID]
+	if !ok {
+		mu = &sync.Mutex{}
+		d.empLocks[employeeID] = mu
+	}
+	return mu
 }
 
 // Chains 返回接力链注册表（测试 / 监控用）。
 func (d *V3Dispatcher) Chains() *ChainRegistry { return d.chains }
 
 // DispatchHumanMessage 是人类消息的 v3 入口：解析路由 → 给目标员工发信封。
-// 返回值用于日志（plan.RouteText）。agent / system 消息不会从这里触发全员。
+// 返回值用于日志（plan.RouteText）。只有人类消息会触发路由；system（督促 chip / 防环提示）
+// 与 agent 消息都不会走「未 @ → 群主兜底」，否则平台提示会把群主反复唤醒。
 func (d *V3Dispatcher) DispatchHumanMessage(ctx context.Context, msg *domain.Message) RoutePlan {
-	if d == nil || d.store == nil || msg == nil || msg.SenderType == "agent" {
+	if d == nil || d.store == nil || msg == nil || msg.SenderType != "human" {
 		return RoutePlan{Reason: ReasonNone}
 	}
 	info, err := d.store.GetChannelRoutingInfo(ctx, msg.ChannelID)
@@ -141,6 +164,8 @@ func (d *V3Dispatcher) DispatchHumanMessage(ctx context.Context, msg *domain.Mes
 	plan := ResolveHumanMessage(conv, msg.Content, employees)
 	d.emitRouteInfo(msg, plan)
 
+	// 多个目标并行唤醒：一个员工跑真实 CLI 可能要几分钟，串行会让后面的员工一直空闲。
+	var wg sync.WaitGroup
 	for _, t := range plan.Targets {
 		emp := findEmployee(employees, t.EmployeeID)
 		if emp == nil || emp.Placement == nil {
@@ -149,9 +174,44 @@ func (d *V3Dispatcher) DispatchHumanMessage(ctx context.Context, msg *domain.Mes
 		}
 		chain := NewChain(t.EmployeeID)
 		d.chains.PutForTarget(chain.ID, t.EmployeeID, chain)
-		d.sendEnvelope(ctx, info, msg, emp, plan.Reason, chain, "")
+		wg.Add(1)
+		go func(emp *domain.Employee, chain *ChainState) {
+			defer wg.Done()
+			d.sendEnvelope(ctx, info, msg, emp, plan.Reason, chain, "")
+		}(emp, chain)
 	}
+	wg.Wait()
 	return plan
+}
+
+// OnAgentMessage 对每条员工回复做平台级观察（在接力路由之前调用）。
+// 目前：群主输出【结项汇报】= 目标模式收口 → 自动关闭该频道的督促巡检，避免睡前进的目标模式
+// 做完后还一直空转烧 Token。
+func (d *V3Dispatcher) OnAgentMessage(ctx context.Context, msg *domain.Message) {
+	if d == nil || d.store == nil || msg == nil || msg.SenderType != "agent" {
+		return
+	}
+	if !strings.Contains(msg.Content, "【结项汇报】") {
+		return
+	}
+	info, err := d.store.GetChannelRoutingInfo(ctx, msg.ChannelID)
+	if err != nil || info == nil || info.OwnerID == "" || info.OwnerID != msg.SenderID {
+		return // 只认群主的结项汇报（员工做子任务也会输出结项汇报，不能误关整个频道的督促）
+	}
+	stopper, ok := d.store.(interface {
+		AutoStopNudge(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return
+	}
+	stopped, err := stopper.AutoStopNudge(ctx, msg.ChannelID)
+	if err != nil {
+		log.Printf("[v3] auto stop nudge error for %s: %v", msg.ChannelID, err)
+		return
+	}
+	if stopped {
+		d.broadcastSystem(msg.ChannelID, "✅ 已收到群主结项汇报 · 自动关闭督促巡检（目标模式收口）", "wrapup")
+	}
 }
 
 // DispatchAgentMessage 处理员工回复：根据 @ 提及继续接力，并在防环拦截时发系统消息。
@@ -180,18 +240,25 @@ func (d *V3Dispatcher) DispatchAgentMessage(ctx context.Context, msg *domain.Mes
 	for _, note := range plan.Blocked {
 		d.broadcastSystem(msg.ChannelID, note, "blocked")
 	}
+	var wg sync.WaitGroup
 	for _, t := range plan.Targets {
 		emp := findEmployee(employees, t.EmployeeID)
 		if emp == nil || emp.Placement == nil {
 			continue
 		}
-		next := chain.ForTarget(emp.ID)
+		next := chain.ForReply(msg.SenderID, emp.ID)
 		d.chains.PutForTarget(chain.ID, emp.ID, next)
-		d.sendEnvelope(ctx, info, msg, emp, ReasonRelay, next, msg.SenderID)
+		wg.Add(1)
+		go func(emp *domain.Employee, next *ChainState) {
+			defer wg.Done()
+			d.sendEnvelope(ctx, info, msg, emp, ReasonRelay, next, msg.SenderID)
+		}(emp, next)
 	}
+	wg.Wait()
 }
 
 // DispatchNudge 把一次督促巡检真实下发到群主（经 Adapter Host）。
+// 群主正在执行上一轮任务时跳过本次（不叠任务）；其余情况异步调用方应避免阻塞定时器。
 func (d *V3Dispatcher) DispatchNudge(ctx context.Context, channelID, ownerID string, checks int) error {
 	if d == nil || d.store == nil {
 		return fmt.Errorf("dispatcher not configured")
@@ -217,13 +284,128 @@ func (d *V3Dispatcher) DispatchNudge(ctx context.Context, channelID, ownerID str
 		SenderID:   "system",
 		SenderType: "system",
 		SenderName: "系统",
-		Content:    "【督促巡检】请检查当前项目进度：正常则回复无需督促；有员工卡住请 @ 他继续推进；连续无进展请升级提醒人类介入。",
+		Content:    buildNudgeText(info, employees, owner),
 		CreatedAt:  time.Now(),
 	}
 	chain := NewChain(owner.ID)
 	d.chains.PutForTarget(chain.ID, owner.ID, chain)
+
+	mu := d.employeeLock(owner.ID)
+	if !mu.TryLock() {
+		d.broadcastSystem(channelID, fmt.Sprintf("⏳ 督促巡检 #%d 跳过：群主 %s 正在执行中", checks, owner.Name), "nudge")
+		return nil
+	}
+	defer mu.Unlock()
 	d.broadcastSystem(channelID, fmt.Sprintf("📋 督促巡检 #%d → 群主 %s", checks, owner.Name), "nudge")
-	d.sendEnvelope(ctx, info, nudgeMsg, owner, ReasonNudge, chain, "")
+	d.sendEnvelopeLocked(ctx, info, nudgeMsg, owner, ReasonNudge, chain, "")
+	return nil
+}
+
+// buildNudgeText 组装督促巡检正文：把频道成员的实时状态（IDLE / WORKING / ...）交给群主，
+// 避免群主在员工实际空闲时凭"还在截止时间内"回复「无需督促」。
+func buildNudgeText(info *domain.ChannelRoutingInfo, employees []domain.Employee, owner *domain.Employee) string {
+	var b strings.Builder
+	b.WriteString("【督促巡检】请对照下方「频道成员实时状态」逐人核对，并直接推进：\n")
+	b.WriteString("· IDLE（空闲）= 此刻没有在跑任务，不等于已完成。空闲且有未交付任务的成员，请在回复里用 @姓名 直接派下一步（可一次 @ 多人，系统会并行唤醒他们）。\n")
+	b.WriteString("· THINKING / WORKING / WAITING = 正在干活或等审批/回报，不要重复 @ 打扰。\n")
+	b.WriteString("· 只有所有交付物都确认产出时，不要只回复「无需督促」：请按平台约定格式输出【结项汇报】（完成 / 做了什么 / 产出位置 / 待你确认的口径或事项 / 待排版内容），平台会渲染成汇报卡片。\n")
+	b.WriteString("· 连续无进展或需要拍板 → 在回复里明确提醒人类介入。\n")
+	var lines []string
+	for _, id := range info.MemberEmployeeIDs {
+		emp := findEmployee(employees, id)
+		if emp == nil {
+			continue
+		}
+		line := fmt.Sprintf("- %s", emp.Name)
+		if emp.Role != "" {
+			line += fmt.Sprintf("（%s）", emp.Role)
+		}
+		line += "：" + nudgeStatusLabel(emp.Status)
+		if owner != nil && emp.ID == owner.ID {
+			line += " · 你（群主）"
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) > 0 {
+		b.WriteString("\n频道成员实时状态：\n")
+		b.WriteString(strings.Join(lines, "\n"))
+	}
+	return b.String()
+}
+
+func nudgeStatusLabel(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "THINKING":
+		return "THINKING（思考中）"
+	case "WORKING":
+		return "WORKING（执行中）"
+	case "WAITING":
+		return "WAITING（等待审批/回报）"
+	default:
+		return "IDLE（空闲）"
+	}
+}
+
+// wrapUpPromptText 是「结项汇报」请求正文（发送给群主；平台会解析回复里的【结项汇报】渲染成卡片）。
+const wrapUpPromptText = `【结项汇报请求】本频道现在进入结项收尾。请基于当前频道里全部已完成的工作与真实交付物，立即输出一条「结项汇报」（平台会把它渲染成汇报卡片；不要用代码块包围）：
+
+【结项汇报】
+完成：<一句话说明完成了什么>
+做了什么：
+- <关键步骤 / 分工 / 修订过程>
+产出位置：
+- <文件路径或链接>（对应哪份产出）
+待你确认的口径/事项：
+- <需要人类拍板的问题；没有就写「无」>
+待排版内容：
+- <需要人类排版/上屏的内容；没有就写「无」>
+
+只汇报实际已经产出的内容，不要编造；没有的项写「无」。`
+
+// DispatchWrapUp 请求群主输出结项汇报卡（新开一条接力链，reason=wrapup）。
+// 群主正在执行上一轮任务时返回 ErrEmployeeBusy（同时发一条系统提示，由调用方提示稍后重试）。
+func (d *V3Dispatcher) DispatchWrapUp(ctx context.Context, channelID string) error {
+	if d == nil || d.store == nil {
+		return fmt.Errorf("dispatcher not configured")
+	}
+	info, err := d.store.GetChannelRoutingInfo(ctx, channelID)
+	if err != nil {
+		return err
+	}
+	if info == nil {
+		return ErrChannelNotFound
+	}
+	if strings.TrimSpace(info.OwnerID) == "" {
+		return fmt.Errorf("%w: channel has no owner", ErrInvalidArgument)
+	}
+	employees, err := d.store.ListEmployees(ctx)
+	if err != nil {
+		return err
+	}
+	owner := findEmployee(employees, info.OwnerID)
+	if owner == nil || owner.Placement == nil {
+		return fmt.Errorf("owner %s has no placement", info.OwnerID)
+	}
+	msg := &domain.Message{
+		ID:         uuid.NewString(),
+		ChannelID:  channelID,
+		SenderID:   "system",
+		SenderType: "system",
+		SenderName: "系统",
+		Content:    wrapUpPromptText,
+		CreatedAt:  time.Now(),
+	}
+	chain := NewChain(owner.ID)
+	d.chains.PutForTarget(chain.ID, owner.ID, chain)
+
+	mu := d.employeeLock(owner.ID)
+	if !mu.TryLock() {
+		d.broadcastSystem(channelID, fmt.Sprintf("⏳ 群主 %s 正在执行中，请稍后再请求结项汇报", owner.Name), "wrapup")
+		return ErrEmployeeBusy
+	}
+	defer mu.Unlock()
+	d.broadcastSystem(channelID, fmt.Sprintf("🧾 已请求群主 %s 输出结项汇报", owner.Name), "wrapup")
+	d.sendEnvelopeLocked(ctx, info, msg, owner, ReasonWrapup, chain, "")
 	return nil
 }
 
@@ -247,12 +429,29 @@ func (d *V3Dispatcher) chainForReply(msg *domain.Message) *ChainState {
 		if fromID != "" {
 			visited[fromID] = true
 		}
-		return &ChainState{ID: chainID, Depth: depth, Visited: visited, MaxHops: MaxRelayHops}
+		return &ChainState{ID: chainID, Depth: depth, Visited: visited, MaxHops: MaxRelayHops, RequesterID: fromID}
 	}
 	return NewChain(msg.SenderID)
 }
 
 func (d *V3Dispatcher) sendEnvelope(
+	ctx context.Context,
+	info *domain.ChannelRoutingInfo,
+	msg *domain.Message,
+	emp *domain.Employee,
+	reason RouteReason,
+	chain *ChainState,
+	fromEmpID string,
+) {
+	// 同一员工串行（等前一轮结束），不同员工并行。
+	mu := d.employeeLock(emp.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	d.sendEnvelopeLocked(ctx, info, msg, emp, reason, chain, fromEmpID)
+}
+
+// sendEnvelopeLocked 要求调用方已持有 employeeLock(emp.ID)。
+func (d *V3Dispatcher) sendEnvelopeLocked(
 	ctx context.Context,
 	info *domain.ChannelRoutingInfo,
 	msg *domain.Message,

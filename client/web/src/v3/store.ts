@@ -21,12 +21,22 @@ import type {
 } from "./types";
 
 export type V3View = "chat" | "directory" | "office";
-export type RightTab = "announce" | "members" | "feed";
+export type RightTab = "announce" | "members" | "feed" | "work";
 
 interface ActivityState {
   state: string; // thinking | working | conversation | idle
   at: number;
 }
+
+export interface ThinkingAgent {
+  agentId: string;
+  agentName: string;
+  startedAt?: number;
+  detail?: string;
+}
+
+// thinking：channelId → agentId → 正在思考/执行的员工（同一频道可多人并行工作）
+type ThinkingByChannel = Record<string, Record<string, ThinkingAgent>>;
 
 interface V3Store {
   view: V3View;
@@ -48,7 +58,7 @@ interface V3Store {
   approvalsByChannel: Record<string, ApprovalRequest[]>;
   feed: FeedItem[];
   agentActivity: Record<string, ActivityState>;
-  thinking: Record<string, { agentId: string; agentName: string; startedAt?: number; detail?: string }>;
+  thinking: ThinkingByChannel;
   wsConnected: boolean;
   quickPrompts: QuickPrompt[];
   toast: string | null;
@@ -77,6 +87,7 @@ interface V3Store {
   setNudge: (channelId: string, patch: { enabled?: boolean; interval?: number }) => Promise<void>;
   setApprovalMode: (channelId: string, mode: "always" | "off") => Promise<void>;
   nudgeNow: (channelId: string) => Promise<void>;
+  requestWrapUp: (channelId: string) => Promise<void>;
   contextOp: (channelId: string, op: "compress" | "archive" | "reset") => Promise<void>;
   resolveApproval: (channelId: string, approvalId: string, approved: boolean, comment?: string) => Promise<void>;
   restartGateway: () => Promise<void>;
@@ -341,8 +352,12 @@ export const useV3Store = create<V3Store>((set, get) => ({
       const estTokens = Math.max(1, Array.from(msg.content || "").length) + 8;
       set((s) => {
         const thinking = { ...s.thinking };
-        if (msg.sender_type === "agent" && thinking[msg.channel_id]?.agentId === msg.sender_id) {
-          delete thinking[msg.channel_id];
+        const chThinking = thinking[msg.channel_id];
+        if (msg.sender_type === "agent" && chThinking?.[msg.sender_id]) {
+          const nextMap = { ...chThinking };
+          delete nextMap[msg.sender_id];
+          if (Object.keys(nextMap).length > 0) thinking[msg.channel_id] = nextMap;
+          else delete thinking[msg.channel_id];
         }
         const bump = countsUnread && activeNow !== msg.channel_id;
         const channels = bump
@@ -489,27 +504,36 @@ export const useV3Store = create<V3Store>((set, get) => ({
         const agentName = ev.agent_name || ev.agent_id;
         if (ev.event === "thinking" && channelId) {
           thinking[channelId] = {
-            agentId: ev.agent_id,
-            agentName,
-            startedAt: Date.now(),
-            detail: "正在理解与规划",
+            ...(thinking[channelId] ?? {}),
+            [ev.agent_id]: {
+              agentId: ev.agent_id,
+              agentName,
+              startedAt: Date.now(),
+              detail: "正在理解与规划",
+            },
           };
         }
         if (ev.event === "working" && channelId) {
-          const cur = thinking[channelId];
-          if (cur && cur.agentId === ev.agent_id && (!cur.detail || cur.detail === "正在理解与规划")) {
-            thinking[channelId] = { ...cur, detail: "执行中" };
+          const cur = thinking[channelId]?.[ev.agent_id];
+          if (cur && (!cur.detail || cur.detail === "正在理解与规划")) {
+            thinking[channelId] = { ...thinking[channelId], [ev.agent_id]: { ...cur, detail: "执行中" } };
           }
         }
         if (ev.event === "progress" && channelId) {
-          const cur = thinking[channelId];
-          if (cur && cur.agentId === ev.agent_id) {
+          const cur = thinking[channelId]?.[ev.agent_id];
+          if (cur) {
             const stage = typeof payload.stage === "string" ? payload.stage : "执行中";
-            thinking[channelId] = { ...cur, detail: stage };
+            thinking[channelId] = { ...thinking[channelId], [ev.agent_id]: { ...cur, detail: stage } };
           }
         }
         if ((ev.event === "agent_done" || ev.event === "agent_error") && channelId) {
-          if (thinking[channelId]?.agentId === ev.agent_id) delete thinking[channelId];
+          const chThinking = thinking[channelId];
+          if (chThinking?.[ev.agent_id]) {
+            const nextMap = { ...chThinking };
+            delete nextMap[ev.agent_id];
+            if (Object.keys(nextMap).length > 0) thinking[channelId] = nextMap;
+            else delete thinking[channelId];
+          }
         }
         const state =
           ev.event === "thinking"
@@ -578,6 +602,16 @@ export const useV3Store = create<V3Store>((set, get) => ({
       get().pushFeed(`群主督促巡检 #${res.checks}`, "warn");
     } catch (e) {
       get().showToast(`督促失败：${errText(e)}`);
+    }
+  },
+
+  requestWrapUp: async (channelId) => {
+    try {
+      const res = await api.conversation.wrapUp(channelId);
+      get().showToast(res.message || "已请求群主输出结项汇报");
+      get().pushFeed("已请求群主输出结项汇报卡", "warn");
+    } catch (e) {
+      get().showToast(`结项汇报请求失败：${errText(e)}`);
     }
   },
 

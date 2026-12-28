@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -14,17 +15,29 @@ import (
 //	GET   /api/conversations/{id}/nudge          读取督促设置（完整 v3 设置）
 //	PATCH /api/conversations/{id}/nudge          修改督促开关 / 间隔 {enabled?, interval?}
 //	POST  /api/conversations/{id}/nudge          立即督促一次（不看到期）
+//	POST  /api/conversations/{id}/wrapup         请求群主输出结项汇报卡
 //	POST  /api/conversations/{id}/context/{op}   上下文操作：compress | archive | reset
 //	GET   /api/conversations/{id}/archives       归档列表（不含正文）
 //	GET   /api/archives/{id}                     单条归档（含 markdown）
 type ConversationV3Handler struct {
-	svc    *service.ConversationV3Service
-	nudger *service.NudgeScheduler
+	svc      *service.ConversationV3Service
+	nudger   *service.NudgeScheduler
+	wrapuper WrapUpRequester
 }
 
-// NewConversationV3Handler 构造会话 v3 handler。nudger 可为 nil（此时 POST nudge 返回 503）。
-func NewConversationV3Handler(svc *service.ConversationV3Service, nudger *service.NudgeScheduler) *ConversationV3Handler {
-	return &ConversationV3Handler{svc: svc, nudger: nudger}
+// WrapUpRequester 请求群主输出结项汇报卡（*service.V3Dispatcher 实现；main 里做异步包装）。
+type WrapUpRequester interface {
+	DispatchWrapUp(ctx context.Context, channelID string) error
+}
+
+// NewConversationV3Handler 构造会话 v3 handler。nudger 可为 nil（此时 POST nudge 返回 503）；
+// wrapuper 可选（此时 POST wrapup 返回 503）。
+func NewConversationV3Handler(svc *service.ConversationV3Service, nudger *service.NudgeScheduler, wrapupers ...WrapUpRequester) *ConversationV3Handler {
+	var w WrapUpRequester
+	if len(wrapupers) > 0 {
+		w = wrapupers[0]
+	}
+	return &ConversationV3Handler{svc: svc, nudger: nudger, wrapuper: w}
 }
 
 // ServeHTTP 处理 /api/conversations/ 下的路径。
@@ -54,6 +67,9 @@ func (h *ConversationV3Handler) ServeHTTP(w http.ResponseWriter, r *http.Request
 	switch parts[1] {
 	case "nudge":
 		h.handleNudge(w, r, channelID)
+
+	case "wrapup":
+		h.handleWrapUp(w, r, channelID)
 
 	case "approval":
 		h.handleApproval(w, r, channelID)
@@ -146,6 +162,23 @@ func (h *ConversationV3Handler) handleNudge(w http.ResponseWriter, r *http.Reque
 	default:
 		writeErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+// handleWrapUp 处理 POST /api/conversations/{id}/wrapup：请群主立即输出结项汇报卡。
+func (h *ConversationV3Handler) handleWrapUp(w http.ResponseWriter, r *http.Request, channelID string) {
+	if r.Method != http.MethodPost {
+		writeErrorJSON(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if h.wrapuper == nil {
+		writeErrorJSON(w, http.StatusServiceUnavailable, "wrapup requester not configured")
+		return
+	}
+	if err := h.wrapuper.DispatchWrapUp(r.Context(), channelID); err != nil {
+		writeV3Error(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已请求群主输出结项汇报"})
 }
 
 // ServeArchiveHTTP 处理 /api/archives/{id}（单条归档，含 markdown）。

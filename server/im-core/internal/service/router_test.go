@@ -164,10 +164,22 @@ func TestResolveAgentReply_NoMentionNoRelay(t *testing.T) {
 	assert.Equal(t, ReasonNone, plan.Reason)
 }
 
-func TestResolveAgentReply_IgnoresSelfAndOutsiders(t *testing.T) {
+func TestResolveAgentReply_IgnoresSelfAllowsCrossGroupMention(t *testing.T) {
 	conv := testGroup()
 	conv.MemberEmployeeIDs = []string{"emp_cynthia", "emp_gates"}
-	plan := ResolveAgentReply(conv, "emp_gates", "@盖茨 自言自语 @斯特拉 你不在群里", NewChain("emp_gates"), testEmployees())
+	// 盖茨（本群）@自己 → 忽略；@斯特拉（不在本群）→ 群内允许跨群协作，照常接力
+	plan := ResolveAgentReply(conv, "emp_gates", "@盖茨 自言自语 @斯特拉 请同步给 COO", NewChain("emp_gates"), testEmployees())
+	require.Len(t, plan.Targets, 1)
+	assert.Equal(t, "emp_stella", plan.Targets[0].EmployeeID)
+	assert.Equal(t, 1, plan.Targets[0].Depth)
+	assert.Equal(t, "emp_gates", plan.Targets[0].FromEmployeeID)
+	assert.Empty(t, plan.Blocked)
+}
+
+func TestResolveAgentReply_DirectChannelOnlyMembers(t *testing.T) {
+	conv := ConversationView{ID: "dm1", Type: "direct", MemberEmployeeIDs: []string{"emp_gates"}}
+	// 私聊里 @ 非本会话员工不触发（避免把第三人员工拉进私聊）
+	plan := ResolveAgentReply(conv, "emp_gates", "@斯特拉 来帮个忙", NewChain("emp_gates"), testEmployees())
 	assert.Empty(t, plan.Targets)
 	assert.Empty(t, plan.Blocked)
 }
@@ -187,6 +199,37 @@ func TestResolveAgentReply_VisitedSkipped(t *testing.T) {
 	assert.Contains(t, plan.Blocked[0], "辛西亚")
 }
 
+func TestResolveAgentReply_RequesterCallbackAllowed(t *testing.T) {
+	emps := testEmployees()
+	// 链：辛西亚(0) → 盖茨(1)。盖茨的回复 @ 回派活人辛西亚 → 属于正常回报，应放行。
+	child := NewChain("emp_cynthia").ForReply("emp_cynthia", "emp_gates")
+	require.Equal(t, 1, child.Depth)
+	require.Equal(t, "emp_cynthia", child.RequesterID)
+
+	plan := ResolveAgentReply(testGroup(), "emp_gates", "@辛西亚 技术方案已完成", child, emps)
+	require.Len(t, plan.Targets, 1)
+	assert.Equal(t, "emp_cynthia", plan.Targets[0].EmployeeID)
+	assert.Equal(t, 2, plan.Targets[0].Depth)
+	assert.Equal(t, "emp_gates", plan.Targets[0].FromEmployeeID)
+	assert.Empty(t, plan.Blocked)
+}
+
+func TestResolveAgentReply_VisitedNonRequesterStillBlocked(t *testing.T) {
+	emps := testEmployees()
+	// 链：辛西亚(0) → 盖茨(1) → 奥利维亚(2)；奥利维亚 @ 回首跳的辛西亚（不是自己的派活人）→ 防环拦截。
+	chain := NewChain("emp_cynthia").
+		ForReply("emp_cynthia", "emp_gates").
+		ForReply("emp_gates", "emp_olivia")
+	require.Equal(t, 2, chain.Depth)
+	require.Equal(t, "emp_gates", chain.RequesterID)
+
+	plan := ResolveAgentReply(testGroup(), "emp_olivia", "@辛西亚 文案已出", chain, emps)
+	assert.Empty(t, plan.Targets)
+	require.Len(t, plan.Blocked, 1)
+	assert.Contains(t, plan.Blocked[0], "防环保护")
+	assert.Contains(t, plan.Blocked[0], "辛西亚")
+}
+
 func TestResolveAgentReply_DepthLimitBlocks(t *testing.T) {
 	emps := testEmployees()
 	// 深度 3 的回复再 @ 新员工 → 超过 MaxHops(3)，拦截
@@ -194,13 +237,37 @@ func TestResolveAgentReply_DepthLimitBlocks(t *testing.T) {
 		ID:      "chain-test",
 		Depth:   3,
 		Visited: map[string]bool{"emp_cynthia": true, "emp_gates": true, "emp_olivia": true, "emp_summer": true},
-		MaxHops: MaxRelayHops,
+		MaxHops: 3,
 	}
 	plan := ResolveAgentReply(testGroup(), "emp_summer", "@斯特拉 帮我核对 PRD", chain, emps)
 	assert.Empty(t, plan.Targets)
 	require.Len(t, plan.Blocked, 1)
 	assert.Contains(t, plan.Blocked[0], "3/3")
 	assert.Contains(t, plan.Blocked[0], "斯特拉")
+}
+
+func TestResolveAgentReply_RequesterCallbackStillDepthLimited(t *testing.T) {
+	emps := testEmployees()
+	// 即使 @ 的是派活人，深度到顶也必须拦截（防止 A↔B 无限互 @）。
+	chain := &ChainState{
+		ID:          "chain-test",
+		Depth:       3,
+		Visited:     map[string]bool{"emp_cynthia": true, "emp_gates": true},
+		RequesterID: "emp_cynthia",
+		MaxHops:     3,
+	}
+	plan := ResolveAgentReply(testGroup(), "emp_gates", "@辛西亚 回报", chain, emps)
+	assert.Empty(t, plan.Targets)
+	require.Len(t, plan.Blocked, 1)
+	assert.Contains(t, plan.Blocked[0], "3/3")
+}
+
+func TestChainState_ForReplySetsRequester(t *testing.T) {
+	child := NewChain("emp_cynthia").ForReply("emp_cynthia", "emp_gates")
+	assert.Equal(t, "emp_cynthia", child.RequesterID)
+	grand := child.ForReply("emp_gates", "emp_olivia")
+	assert.Equal(t, "emp_gates", grand.RequesterID)
+	assert.Equal(t, "emp_cynthia", child.RequesterID, "父链不应被修改")
 }
 
 // TestRelayScenario_FullChain 模拟原型里的完整接力：
@@ -221,8 +288,9 @@ func TestRelayScenario_FullChain(t *testing.T) {
 		return p
 	}
 
-	// ① 辛西亚（depth 0）→ @盖茨
+	// ① 辛西亚（depth 0）→ @盖茨（本场景固定 MaxHops=3，验证深度上限本身）
 	chain0 := NewChain(owner)
+	chain0.MaxHops = 3
 	p1 := step("emp_cynthia", "收到，@盖茨 请继续推进。", chain0)
 	require.Len(t, p1.Targets, 1)
 	assert.Equal(t, "emp_gates", p1.Targets[0].EmployeeID)

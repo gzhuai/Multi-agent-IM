@@ -4,6 +4,7 @@ import { Icon } from "./icons";
 import { PlatformBadge, STATUS_LABELS, avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
 import { useV3Store } from "./store";
 import { api, errText } from "./api";
+import { WorkspacePanel } from "./WorkspacePanel";
 import type { Archive, ChannelDocument, Employee, ReviewWorkflow } from "./types";
 
 interface Props {
@@ -21,9 +22,10 @@ const WF_STATUS: Record<string, string> = {
   cancelled: "已取消",
 };
 
-const TABS: Array<{ key: "announce" | "members" | "feed"; label: string }> = [
+const TABS: Array<{ key: "announce" | "members" | "feed" | "work"; label: string }> = [
   { key: "announce", label: "公告" },
   { key: "members", label: "成员" },
+  { key: "work", label: "工作区" },
   { key: "feed", label: "动态" },
 ];
 
@@ -319,6 +321,8 @@ export function RightPanel({ onOpenProfile, onPreviewArchive, onOpenDoc, onStart
               <div className="side-panel-tip">点击成员查看身份名片 · @ 谁触发谁，未 @ 由群主兜底。</div>
             </>
           ) : null}
+
+          {activeTab === "work" ? <WorkspacePanel /> : null}
 
           {activeTab === "feed" ? (
             <div className="card">

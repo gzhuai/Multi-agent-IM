@@ -42,6 +42,10 @@ from adapters.base import (
     format_review_for_prompt,
     progress_heartbeat,
     register_adapter,
+    collab_channel_hint,
+    requester_report_hint,
+    stage_report_hint,
+    wrapup_report_hint,
     review_auto_approve,
 )
 from adapters.docs import write_role_docs
@@ -316,13 +320,33 @@ class OpenClawAdapter(AgentPlatformAdapter):
 
         parsed = parse_openclaw_agent_output(stdout)
         text = parsed["text"]
+        clean_stdout = _ANSI_RE.sub("", stdout or "")
         if rc != 0 and not text:
-            detail = _ANSI_RE.sub("", (stderr or stdout or "")).strip()[:500]
+            detail = clean_stdout.strip()[:500] or (stderr or "").strip()[:500]
             err = AdapterError(f"openclaw CLI 退出码 {rc}: {detail}")
             await self.ctx.event(agent_id, agent_name, "agent_error", {"channel_id": channel_id, "error": str(err)[:300]})
             raise err
         if not text:
-            text = _ANSI_RE.sub("", stdout or stderr or "").strip()[:1000] or "（空输出）"
+            # OpenClaw 正常返回但 payloads 为空（agent 选择 NO_REPLY / 只做了工具调用）：
+            # 这是「员工本轮不回话」，不要把原始 CLI JSON 当成员工消息发到频道。
+            if rc == 0 and '"payloads"' in clean_stdout:
+                logger.info("openclaw agent %s returned empty payloads; skipping reply", oc_id)
+                await self.ctx.event(
+                    agent_id, agent_name, "agent_done",
+                    {
+                        "channel_id": channel_id,
+                        "session_id": parsed["session_id"],
+                        "openclaw_agent_id": oc_id,
+                        "empty_reply": True,
+                    },
+                )
+                return {
+                    "dispatched": True,
+                    "reply_text": "",
+                    "session_id": parsed["session_id"],
+                    "empty_reply": True,
+                }
+            text = clean_stdout.strip()[:1000] or "（空输出）"
         if parsed["duration_ms"] > 0:
             dur_s = parsed["duration_ms"] / 1000.0
         session_id = parsed["session_id"]
@@ -517,6 +541,12 @@ class OpenClawAdapter(AgentPlatformAdapter):
                 lines.append(str(h.get("content") or "")[:200])
         if sender:
             lines.append(f"（来自 {sender} 的任务）")
+        report_hint = requester_report_hint(envelope)
+        if report_hint:
+            lines.append(report_hint)
+        lines.append(collab_channel_hint())
+        lines.append(wrapup_report_hint())
+        lines.append(stage_report_hint())
         lines.append(text or "（空消息）")
         return "\n".join(lines)
 

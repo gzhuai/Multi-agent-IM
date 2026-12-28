@@ -29,6 +29,10 @@ from adapters.base import (
     format_documents_for_prompt,
     format_review_for_prompt,
     register_adapter,
+    collab_channel_hint,
+    requester_report_hint,
+    stage_report_hint,
+    wrapup_report_hint,
 )
 from adapters.docs import write_role_docs
 
@@ -136,6 +140,12 @@ class LocalDevAdapter(AgentPlatformAdapter):
         review_block = format_review_for_prompt(envelope)
         if review_block:
             system_prompt = system_prompt + "\n\n" + review_block
+        report_hint = requester_report_hint(envelope)
+        if report_hint:
+            system_prompt = system_prompt + "\n\n" + report_hint
+        system_prompt = system_prompt + "\n\n" + collab_channel_hint()
+        system_prompt = system_prompt + "\n\n" + wrapup_report_hint()
+        system_prompt = system_prompt + "\n\n" + stage_report_hint()
         messages = envelope_history(envelope)
         if text and (not messages or messages[-1]["content"].split("] ", 1)[-1] != text):
             messages.append({"role": "user", "content": text})

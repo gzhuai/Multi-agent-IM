@@ -57,6 +57,25 @@ export interface ChannelMember {
   display_name?: string;
 }
 
+export interface WorkspaceEntry {
+  name: string;
+  path: string; // 相对 workspace 的路径
+  is_dir: boolean;
+  size: number;
+  mod_time: string;
+  kind: string; // dir | markdown | text | image | document | file
+  summary?: string;
+}
+
+export interface WorkspaceListing {
+  employee_id: string;
+  employee_name: string;
+  path: string;
+  parent: string;
+  has_work_dir: boolean;
+  entries: WorkspaceEntry[];
+}
+
 export interface AnnouncementDoc {
   name: string;
   size?: string;

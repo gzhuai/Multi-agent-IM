@@ -222,6 +222,63 @@ def review_auto_approve(envelope: dict[str, Any]) -> bool:
     return bool(isinstance(review, dict) and review.get("auto_approve"))
 
 
+def requester_report_hint(envelope: dict[str, Any]) -> str:
+    """员工→员工派活时，提示回复人完成后 @ 派活人汇报（平台会把回复转回 TA 继续推进）。
+
+    只有 from.type == "agent"（同事派活 / 接力）才返回提示；人类或系统发来的消息返回空串。
+    """
+    src = envelope.get("from")
+    if not isinstance(src, dict) or str(src.get("type") or "") != "agent":
+        return ""
+    name = str(src.get("name") or "").strip()
+    if not name:
+        return ""
+    return (
+        f"（{name} 是给你派活的同事：完成后请在回复开头 @{name} 汇报结果——"
+        f"平台会把你的回复转回给 TA 继续推进；需要其他人配合也可以 @ 他们。）"
+    )
+
+
+def collab_channel_hint() -> str:
+    """提示员工用「回复正文 @ 同事」协作，而不是用脚本/跨 agent 直发绕过平台。"""
+    return (
+        "（协作方式：直接在回复正文里 @同事姓名 即可派活/汇报——群/项目组内 @ 不在本群的同事也会由平台跨群路由；"
+        "不要用脚本直接写数据库或调用 /api/messages/ingest，也不要用 OpenClaw 的跨 agent / sessions_send 直发，"
+        "这些方式绕过平台，会被拦截或导致重复派活。）"
+    )
+
+
+def wrapup_report_hint() -> str:
+    """平台约定：任务/项目全部交付结项时，输出固定格式的【结项汇报】，前端会渲染成汇报卡片。"""
+    return (
+        "（平台约定：当一项任务/项目全部交付、准备结项时，请单独用一条回复输出「结项汇报」，"
+        "平台会把它渲染成汇报卡片；不要用代码块包围。固定格式：\n"
+        "【结项汇报】\n"
+        "完成：<一句话说明完成了什么>\n"
+        "做了什么：\n- <关键步骤 / 分工 / 修订过程>\n"
+        "产出位置：\n- <文件路径或链接>（对应哪份产出）\n"
+        "待你确认的口径/事项：\n- <需要人类拍板的问题；没有写「无」>\n"
+        "待排版内容：\n- <需要人类排版/上屏的内容；没有写「无」>\n"
+        "）"
+    )
+
+
+def stage_report_hint() -> str:
+    """平台约定：阶段汇报固定格式（前端渲染成阶段汇报卡片），避免长段散文/重复清单难读。"""
+    return (
+        "（平台约定：任务未完成、需要人类决策或本轮被打断时，请单独用一条回复输出「阶段汇报」；"
+        "平台会把它渲染成阶段汇报卡片，不要用代码块包围。固定格式：\n"
+        "【阶段汇报】\n"
+        "状态：进行中 / 待你确认 / 卡住 / 已完成（选一个 + 一句话说明）\n"
+        "本轮进展：<本轮实际做了什么、落盘/产出在哪，1–3 句>\n"
+        "关键结论/证据：\n- <只写本轮新发现；引用路径即可，不要贴 diff 或大段原文>\n"
+        "下一步：\n- <接下来准备做什么>\n"
+        "需要你决定：\n- ① <问题 + 选项 + 你的建议；没有写「无」>\n"
+        "要求：只写本轮新增/变化，不要重复上轮已说过的长清单；总共不超过 12 行；"
+        "若本轮被工具轮次上限打断，只写「做到哪、还差什么」，不要贴完整待写入清单。）"
+    )
+
+
 def format_review_for_prompt(envelope: dict[str, Any], max_chars: int = 60000) -> str:
     """评审工作流材料：context.review（完整文档全文 / 上一轮评审 / 轮次）。"""
     review = (envelope.get("context") or {}).get("review")

@@ -392,6 +392,21 @@ func (s *PostgresStore) UpdateChannelSettings(ctx context.Context, channelID str
 	return nil
 }
 
+// AutoStopNudge 在群主输出【结项汇报】等收口信号时自动关闭该频道的督促巡检（目标模式收口）。
+// 返回是否真的从开启变成了关闭。
+func (s *PostgresStore) AutoStopNudge(ctx context.Context, channelID string) (bool, error) {
+	if !s.available() {
+		return false, errNoDB()
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE channels SET nudge_enabled = FALSE, nudge_last_run = NULL
+		WHERE id = $1::uuid AND nudge_enabled = TRUE`, channelID)
+	if err != nil {
+		return false, fmt.Errorf("auto stop nudge: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // GetChannelName 返回频道名；不存在返回 ("", nil)。
 func (s *PostgresStore) GetChannelName(ctx context.Context, channelID string) (string, error) {
 	if !s.available() {

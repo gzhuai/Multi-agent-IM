@@ -24,8 +24,10 @@ import (
 // 参考 docs/POSITIONING-V3.md §5 与 docs/V3-WORK-ORDER.md §5。
 // ───────────────────────────────────────────────────────────────────────────
 
-// MaxRelayHops 是 Agent→Agent 接力允许的最大深度（与原型一致）。
-const MaxRelayHops = 3
+// MaxRelayHops 是 Agent→Agent 接力允许的最大深度。
+// 允许「回报派活人」的多轮协作（派活 → 回报 → 修订 → 再回报），所以留出多轮余量；
+// 单个链内同一员工仍受 visited 保护（只有派活人可以回环），到顶后由防环拦截。
+const MaxRelayHops = 8
 
 // RouteReason 说明一次触发的来源。
 type RouteReason string
@@ -36,6 +38,7 @@ const (
 	ReasonDM            RouteReason = "dm"             // 私聊直连
 	ReasonRelay         RouteReason = "relay"          // 员工 @ 员工（接力）
 	ReasonNudge         RouteReason = "nudge"          // 群主督促巡检
+	ReasonWrapup        RouteReason = "wrapup"         // 结项：请求群主输出结项汇报卡
 	ReasonNone          RouteReason = "none"
 )
 
@@ -213,11 +216,13 @@ func ResolveNudge(conv ConversationView, employees []domain.Employee) RoutePlan 
 //   - Depth：当前这条回复的触发深度（人类直接触发 = 0）
 //   - Visited：本轮接力中已经被触发过的员工（含当前回复者）
 //   - MaxHops：允许的最大接力深度（默认 MaxRelayHops）
+//   - RequesterID：触发当前回复者的上游员工；回复里 @ 回 TA 属于「回报」，允许回环
 type ChainState struct {
-	ID      string
-	Depth   int
-	Visited map[string]bool
-	MaxHops int
+	ID          string
+	Depth       int
+	Visited     map[string]bool
+	MaxHops     int
+	RequesterID string
 }
 
 // NewChain 为一次人类触发的首个员工创建接力链。
@@ -247,15 +252,25 @@ func (c *ChainState) ForTarget(targetID string) *ChainState {
 	return &ChainState{ID: c.ID, Depth: c.Depth + 1, Visited: visited, MaxHops: max}
 }
 
+// ForReply 返回「senderID 的回复触发 targetID」的子链状态：RequesterID 记下派活人，
+// 供 targetID 回复时判断「@ 回派活人」是正常回报（放行）还是回环（拦截）。
+func (c *ChainState) ForReply(senderID, targetID string) *ChainState {
+	next := c.ForTarget(targetID)
+	next.RequesterID = senderID
+	return next
+}
+
 // ResolveAgentReply 根据员工回复文本里的 @，决定是否继续触发其他员工（接力）。
 // 规则：
-//   - 只 @ 本群员工，且不 @ 自己
+//   - 不 @ 自己；群 / 项目组里可以 @ 不在本群的同事（跨群协作，如员工 @COO 同步待办），
+//     私聊里仍只允许本会话成员（避免把第三人员工拉进私聊）
 //   - nextDepth = chain.Depth + 1
 //   - nextDepth > maxHops → 拦截（写入 Blocked）
-//   - 目标已在 Visited 中 → 跳过（写入 Blocked）
+//   - 目标已在 Visited 中：若目标是当前回复者的派活人（chain.RequesterID）→ 视为回报，放行；
+//     否则 → 跳过（写入 Blocked）
 //   - 否则 → Targets（Reason=relay，FromEmployeeID=from）
 //
-// 调用方对每个 target 使用 chain.ForTarget(target.EmployeeID) 作为下一跳的链状态。
+// 调用方对每个 target 使用 chain.ForReply(from, target.EmployeeID) 作为下一跳的链状态。
 func ResolveAgentReply(conv ConversationView, fromEmployeeID, text string, chain *ChainState, employees []domain.Employee) RoutePlan {
 	if chain == nil {
 		chain = NewChain(fromEmployeeID)
@@ -275,16 +290,18 @@ func ResolveAgentReply(conv ConversationView, fromEmployeeID, text string, chain
 		if id == fromEmployeeID {
 			continue
 		}
-		if len(members) > 0 && !members[id] {
+		// 群 / 项目组允许跨群 @（员工可以直接同步给不在本群的同事，比如 @COO）；
+		// 私聊仍只允许触发本会话成员。
+		if !conv.IsGroupLike() && len(members) > 0 && !members[id] {
 			continue
 		}
 		name := employeeName(byID, id)
 		if nextDepth > maxHops {
 			plan.Blocked = append(plan.Blocked, fmt.Sprintf(
-				"⛔ 防环保护：接力深度已达上限 %d/%d，未继续触发 %s", maxHops, maxHops, name))
+				"⛔ 防环保护：本轮接力深度已达上限 %d/%d，未继续触发 %s（如仍需协作，请人类重新 @ 或发起督促开启新一轮）", maxHops, maxHops, name))
 			continue
 		}
-		if chain.Visited[id] {
+		if chain.Visited[id] && id != chain.RequesterID {
 			plan.Blocked = append(plan.Blocked, fmt.Sprintf(
 				"⛔ 防环保护：%s 已在本轮接力中出现过，跳过重复触发", name))
 			continue
