@@ -106,7 +106,7 @@ type UpdateEmployeeRequest struct {
 
 func validPlatform(p string) bool {
 	switch p {
-	case domain.PlatformOpenClaw, domain.PlatformHermes, domain.PlatformClaudeCode, domain.PlatformCodex, domain.PlatformLocalDev:
+	case domain.PlatformOpenClaw, domain.PlatformHermes, domain.PlatformClaudeCode, domain.PlatformCodex, domain.PlatformDeepSeekHarness, domain.PlatformLocalDev:
 		return true
 	}
 	return false
@@ -120,6 +120,8 @@ func defaultAvatarEmoji(platform string) string {
 		return "⚡"
 	case domain.PlatformCodex:
 		return "🧠"
+	case domain.PlatformDeepSeekHarness:
+		return "🛰️"
 	case domain.PlatformLocalDev:
 		return "🧪"
 	default:
@@ -152,8 +154,8 @@ func (s *EmployeeService) Get(ctx context.Context, id string) (*domain.Employee,
 }
 
 // Create 创建员工并登记安置（对应原型的三步向导）。
-//   - name 必填；platform 缺省 openclaw（合法值：openclaw / hermes / claude_code / local_dev）
-//   - claude_code 视为真实执行工人（is_real_worker=true），默认端点 cli://local/claude-code
+//   - name 必填；platform 缺省 openclaw（合法值：openclaw / hermes / claude_code / codex / deepseek_harness / local_dev）
+//   - claude_code / codex / deepseek_harness 视为真实执行工人（is_real_worker=true），claude_code 默认端点 cli://local/claude-code
 //   - 其它平台默认端点 <platform>://local/agent-<id 前 8 位>
 //   - 默认通道 ["内部 IM"]；给出 ChannelID 时尝试把员工拉进该频道
 func (s *EmployeeService) Create(ctx context.Context, req CreateEmployeeRequest) (*domain.Employee, error) {
@@ -185,7 +187,7 @@ func (s *EmployeeService) Create(ctx context.Context, req CreateEmployeeRequest)
 		AvatarGrad:   req.AvatarGrad,
 		Tags:         req.Tags,
 		RoleDocs:     req.RoleDocs,
-		IsRealWorker: platform == domain.PlatformClaudeCode || platform == domain.PlatformCodex,
+		IsRealWorker: platform == domain.PlatformClaudeCode || platform == domain.PlatformCodex || platform == domain.PlatformDeepSeekHarness,
 		Status:       "IDLE",
 	}
 	if emp.AvatarEmoji == "" {

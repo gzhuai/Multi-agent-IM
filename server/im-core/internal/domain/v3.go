@@ -9,11 +9,12 @@ import "time"
 
 // 员工所属的平台（安置目标）。
 const (
-	PlatformOpenClaw   = "openclaw"
-	PlatformHermes     = "hermes"
-	PlatformClaudeCode = "claude_code"
-	PlatformCodex      = "codex"
-	PlatformLocalDev   = "local_dev" // OpenClaw 未安装时的本地调试适配器
+	PlatformOpenClaw        = "openclaw"
+	PlatformHermes          = "hermes"
+	PlatformClaudeCode      = "claude_code"
+	PlatformCodex           = "codex"
+	PlatformDeepSeekHarness = "deepseek_harness"
+	PlatformLocalDev        = "local_dev" // OpenClaw 未安装时的本地调试适配器
 )
 
 // 安置状态。

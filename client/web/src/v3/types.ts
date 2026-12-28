@@ -303,6 +303,7 @@ export const PLATFORMS: Record<string, { name: string; emoji: string; color: str
   hermes: { name: "Hermes", emoji: "🔮", color: "#8B5CF6" },
   claude_code: { name: "Claude Code", emoji: "⚡", color: "#00C2A8" },
   codex: { name: "Codex", emoji: "🧠", color: "#10A37F" },
+  deepseek_harness: { name: "DeepSeek Harness", emoji: "🛰️", color: "#4D6BFE" },
   local_dev: { name: "local_dev", emoji: "🧪", color: "#0EA5E9" },
 };
 
