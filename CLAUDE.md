@@ -50,7 +50,7 @@ Multi-agent-IM/
 ## 当前阶段: v3.0-alpha「AI 版飞书」✅ 已真机联调 (2026-12-24 补审批往返 + JWT 鉴权)
 
 > 定位回调：本平台 = AI 原生 IM（通讯层 + 适配器接入层 + 安置控制面），不是模型平台/Agent 框架。
-> 详见 [docs/POSITIONING-V3.md](docs/POSITIONING-V3.md)（定位 v3.1）· [docs/V3-WORK-ORDER.md](docs/V3-WORK-ORDER.md)（工程单 + §10 进度）· [docs/HANDOVER.md](docs/HANDOVER.md)（新机器测试交接）。
+> 详见 [docs/POSITIONING-V3.md](docs/POSITIONING-V3.md)（定位 v3.1）· [docs/V3-WORK-ORDER.md](docs/V3-WORK-ORDER.md)（工程单 + §10 进度）· [docs/HANDOVER.md](docs/HANDOVER.md)（新机器测试交接）· [docs/TOKEN-COST-OPTIMIZATION.md](docs/TOKEN-COST-OPTIMIZATION.md)（Token 成本复盘与持续优化）。
 > 一键启动：`bash scripts/run-v3.sh` → http://localhost:5173 （登录 dev / dev123456；种子：绘本相册项目 / 群主辛西亚 / Claude Code 工人）。
 > 现状：平台内核（Go im-core）、v3 前端（client/web/src/v3）、Adapter Host（agent-runtime /adapters/*）、API Gateway（JWT）、
 > Claude Code 工人（真实本机 claude CLI，执行前需人类审批）、Hermes 员工（真实本机 hermes CLI v0.18.0，一员工一 profile 隔离）、OpenClaw 员工（真实本机 openclaw CLI 2026.7.1，一员工一隔离 agent）、DeepSeek Harness 员工（真实本机 dsh CLI 0.2.2-rc.5 headless，一员工一默认工作区，按（员工×频道）续 session，默认执行前需人类审批；正式员工「DSH 分析员」已建并入「研究组」真机验证）、local_dev（DeepSeek 替身，种子员工用信封 soul 兜底）已真连；

@@ -346,6 +346,8 @@ class AgentPlatformAdapter(Protocol):
 | 2026-12-30 | **spike(v3.1): WorkBuddy 客户端桥接（No-Go）** | 原计划「经 `~/.workbuddy/wbipc/endpoint.json` 的 unix socket + ticket 调 `wb:conversations:*`」不成立：实测 WBIPC 只开放 4 条技能管道（`wb.entitlement` / `wb.request(http.fetch)` / `wb.slidep-telemetry` / `wb.wecom-a2a`），会话 RPC 只在 Electron 主进程 ↔ daemon 的 stdio 通道；无本地 HTTP/WS 会话入口；凭证只在 daemon 内存还原，独立 CLI 认证不可得。郜老师确认「接不进客户端就没有意义」，WorkBuddy 适配器（原 Plan Task 2–5）取消；证据见 `docs/superpowers/spikes/2026-12-28-workbuddy-bridge-spike.md` |
 | 2026-12-30 | **调研：Trae CN / TRAE CLI 2.0（未开始开发）** | 已装 `Trae CN 3.4.24` 与 `TRAE SOLO CN`：应用内 `trae-cn`/`code` CLI 只是 VS Code 分支的打开文件入口，AI 能力走原生 `modules/ai-agent/libai_agent.dylib` 内部 AhaIpc，外部无头入口不可用。官方独立 CLI **TRAE CLI 2.0（`traecli`）** 是可行方向：非交互 `traecli exec --json`、`-m/--model`、`--sandbox`、`--ask-for-approval`、`--permission-mode`、`-C/--cd`、`exec resume`、`traecli models --json`、`traecli login status`、`traecli acp serve`；安装脚本 `sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"`（装到 `~/.local/bin`）。**风险/待验证**：官方文档称仅 TRAE 企业版旗舰版可用，个人版可能在登录/entitlement 失败（第三方报告可用隐藏参数 `traecli --enable personal_user_login login --personal`，不稳）。当前本机未安装 `traecli`；后续开发入口：先安装 → `login status` / `models --json` / 临时目录 `exec --json "只回复两个字：收到"` 验通 → 仿 DSH/Codex 加 `trae_cn` 适配器 |
 
+| 2026-12-31 | **优化：Token 成本复盘与压缩阈值调整** | 复盘 12-23~12-30 用量：开发 Claude Code 约占总估算成本 78%（cache read 为主，长会话上下文 30–77 万）；12-27 平台 OpenClaw 三个长会话 687 次调用/1.37 亿 cache read（约当天 41%）。已实施：① `~/.claude/settings.json` `autoCompactWindow` 900000→250000（约 21.7–23 万触发压缩，新会话生效）；② `~/.openclaw/openclaw.json` `agents.defaults.contextTokens`=100000（约 8 万触发自动压缩，热加载无需重启，validate 通过）。复盘方法、基线、持续优化清单与监控表见 `docs/TOKEN-COST-OPTIMIZATION.md`；后续按周复盘并调参 |
+
 **联调后待办（v3.1）**：
 - [x] 审批往返（v3.1 完成，见上）
 - [x] 审批列表刷新恢复 + 私聊 + 未读数（v3.1 完成，见上）
@@ -363,3 +365,4 @@ class AgentPlatformAdapter(Protocol):
 - [x] 开放接口 JWT 鉴权（v3.1 完成，见上；im-core :8080 仍为开发直连端口）
 - [ ] Trae CN 员工（TRAE CLI 2.0 `traecli`）：待安装并验证 `login status` / `models --json` / `exec --json`（注意企业版旗舰版套餐限制与个人版隐藏登录参数风险），通过后仿 DSH 加 `trae_cn` 适配器；调研见进度 2026-12-30 行
 - [ ] WorkBuddy 员工：已判定 No-Go（客户端无外部会话入口），暂不做；如官方开放 API/CLI 再评估
+- [ ] Token 成本持续优化：按 `docs/TOKEN-COST-OPTIMIZATION.md` 每周复盘用量、观察压缩阈值（Claude autoCompactWindow 250000 / OpenClaw contextTokens 100000）并调参、控制长会话与督促/子代理开销
