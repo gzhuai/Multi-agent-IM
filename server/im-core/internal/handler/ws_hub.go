@@ -130,7 +130,7 @@ func (h *Hub) Unsubscribe(channelID, connectionID string) {
 }
 
 // BroadcastMessage persists and broadcasts a message.
-// For non-agent messages in group channels, notifies the channel handler to dispatch to all agents.
+// For human messages in group channels, notifies the channel handler to dispatch to agents.
 func (h *Hub) BroadcastMessage(msg *domain.Message) {
 	if msg.ID == "" {
 		msg.ID = uuid.New().String()
@@ -145,9 +145,10 @@ func (h *Hub) BroadcastMessage(msg *domain.Message) {
 
 	h.broadcast <- msg
 
-	// Trigger channel-level agent dispatch for non-agent messages
-	// (agents don't trigger other agents — prevents infinite loop)
-	if h.onChannelMessage != nil && msg.SenderType != "agent" {
+	// Trigger channel-level agent dispatch only for human messages.
+	// agents don't trigger other agents (relay goes through ingest followup);
+	// system notices (nudge chips / anti-loop alerts) must not wake the group owner.
+	if h.onChannelMessage != nil && msg.SenderType == "human" {
 		go h.onChannelMessage(msg)
 	}
 }

@@ -35,10 +35,13 @@ func writeV3Error(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, service.ErrInvalidArgument), errors.Is(err, service.ErrUnsupportedOp):
 		writeErrorJSON(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, service.ErrEmployeeNotFound), errors.Is(err, service.ErrChannelNotFound), errors.Is(err, service.ErrArchiveNotFound):
+	case errors.Is(err, service.ErrEmployeeNotFound), errors.Is(err, service.ErrChannelNotFound), errors.Is(err, service.ErrArchiveNotFound),
+		errors.Is(err, service.ErrWorkspaceNotFound), errors.Is(err, service.ErrWorkspaceFileNotFound):
 		writeErrorJSON(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, service.ErrAdapterUnavailable):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error(), "unavailable": "true"})
+	case errors.Is(err, service.ErrEmployeeBusy):
+		writeErrorJSON(w, http.StatusConflict, err.Error())
 	default:
 		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 	}

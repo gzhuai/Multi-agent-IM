@@ -50,6 +50,7 @@ export function V3App() {
   const {
     view,
     rightOpen,
+    rightTab,
     booting,
     bootError,
     toast,
@@ -101,7 +102,7 @@ export function V3App() {
 
   return (
     <>
-      <div className={`app ${noRight ? "no-right" : ""}`}>
+      <div className={`app ${noRight ? "no-right" : ""} ${!noRight && rightTab === "work" ? "work-wide" : ""}`}>
         <nav className="rail panel">
           <div className="brand-mark" title="Deep Thinker · AI 原生 IM">
             <Icon name="sparkles" />

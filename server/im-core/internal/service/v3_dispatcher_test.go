@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,11 +21,23 @@ import (
 // ── 测试假实现 ────────────────────────────────────────────────────────────────
 
 type fakeDispatchStore struct {
-	info      *domain.ChannelRoutingInfo
-	employees []domain.Employee
-	settings  *domain.ConversationSettings
-	messages  []domain.Message
-	infoErr   error
+	info         *domain.ChannelRoutingInfo
+	employees    []domain.Employee
+	settings     *domain.ConversationSettings
+	messages     []domain.Message
+	infoErr      error
+	nudgeEnabled bool
+	nudgeStopped []string
+}
+
+// AutoStopNudge 模拟「群主结项汇报 → 自动关闭督促」。仅当 nudgeEnabled 为真时返回 true。
+func (f *fakeDispatchStore) AutoStopNudge(_ context.Context, channelID string) (bool, error) {
+	if !f.nudgeEnabled {
+		return false, nil
+	}
+	f.nudgeEnabled = false
+	f.nudgeStopped = append(f.nudgeStopped, channelID)
+	return true, nil
 }
 
 func (f *fakeDispatchStore) GetChannelRoutingInfo(context.Context, string) (*domain.ChannelRoutingInfo, error) {
@@ -49,13 +63,42 @@ type sendCall struct {
 }
 
 type fakeSender struct {
-	calls []sendCall
-	err   error
+	mu      sync.Mutex
+	calls   []sendCall
+	err     error
+	block   chan struct{} // 非 nil 时 Send 会阻塞直到 close（用于验证并发/占用）
+	started chan string   // 非 nil 时在阻塞前把 agent_id 发进来
 }
 
 func (f *fakeSender) Send(_ context.Context, platform string, placement, envelope map[string]any) error {
+	f.mu.Lock()
 	f.calls = append(f.calls, sendCall{platform, placement, envelope})
+	block, started := f.block, f.started
+	f.mu.Unlock()
+	if block != nil {
+		if started != nil {
+			id, _ := placement["agent_id"].(string)
+			started <- id
+		}
+		<-block
+	}
 	return f.err
+}
+
+// snapshot 返回当前调用列表（并发安全副本）。
+func (f *fakeSender) snapshot() []sendCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]sendCall, len(f.calls))
+	copy(out, f.calls)
+	return out
+}
+
+// reset 清空调用记录（并发安全）。
+func (f *fakeSender) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = nil
 }
 
 type fakeSink struct{ msgs []*domain.Message }
@@ -195,6 +238,19 @@ func TestDispatchHumanMessage_NoOwnerNoTargets(t *testing.T) {
 	assert.Equal(t, []any{}, events.events[0]["targets"])
 }
 
+func TestDispatchHumanMessage_IgnoresSystemSender(t *testing.T) {
+	d, _, sender, _, _ := newDispatcherForTest()
+	// 系统提示（督促 chip / 防环拦截提示）不是人类消息：不能走「未 @ → 群主兜底」把群主再唤醒一遍
+	sysMsg := &domain.Message{
+		ID: "sys1", ChannelID: "g_album", SenderID: systemSenderID, SenderType: "system",
+		SenderName: "系统", Content: "⛔ 防环保护：接力深度已达上限 8/8，未继续触发 盖茨", CreatedAt: time.Now(),
+	}
+	plan := d.DispatchHumanMessage(context.Background(), sysMsg)
+	assert.Equal(t, ReasonNone, plan.Reason)
+	assert.Empty(t, plan.Targets)
+	assert.Empty(t, sender.calls)
+}
+
 func TestDispatchHumanMessage_IgnoresAgentSender(t *testing.T) {
 	d, _, sender, _, events := newDispatcherForTest()
 	msg := humanMsg("@盖茨 hi")
@@ -239,6 +295,68 @@ func TestDispatchHumanMessage_SenderErrorIsLoggedNotPanic(t *testing.T) {
 	assert.Len(t, sender.calls, 1)
 }
 
+func TestDispatchHumanMessage_MultipleTargetsRunConcurrently(t *testing.T) {
+	d, _, sender, _, _ := newDispatcherForTest()
+	sender.block = make(chan struct{})
+	sender.started = make(chan string, 2)
+
+	done := make(chan struct{})
+	go func() {
+		d.DispatchHumanMessage(context.Background(), humanMsg("@盖茨 @奥利维亚 你们两个并行处理"))
+		close(done)
+	}()
+
+	// 两个目标都必须在第一个结束前开始执行（并发而非串行）
+	got := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		select {
+		case id := <-sender.started:
+			got[id] = true
+		case <-time.After(2 * time.Second):
+			t.Fatalf("多目标未并发触发，已启动：%v", got)
+		}
+	}
+	assert.True(t, got["emp_gates"] && got["emp_olivia"])
+	close(sender.block)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DispatchHumanMessage 未返回")
+	}
+}
+
+func TestDispatchNudge_SkipsWhileOwnerBusy(t *testing.T) {
+	d, _, sender, sink, _ := newDispatcherForTest()
+	sender.block = make(chan struct{})
+	sender.started = make(chan string, 1)
+
+	done := make(chan struct{})
+	go func() {
+		d.DispatchHumanMessage(context.Background(), humanMsg("@辛西亚 先处理这个长任务"))
+		close(done)
+	}()
+	select {
+	case <-sender.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("群主任务未开始")
+	}
+
+	// 群主正在执行时督促巡检到来 → 本次跳过，不能排队叠任务
+	err := d.DispatchNudge(context.Background(), "g_album", "emp_cynthia", 5)
+	require.NoError(t, err)
+	require.Len(t, sender.calls, 1, "忙碌的群主不应收到第二个任务")
+	require.Len(t, sink.msgs, 1)
+	assert.Contains(t, sink.msgs[0].Content, "跳过")
+	assert.Contains(t, sink.msgs[0].Content, "正在执行")
+
+	close(sender.block)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("长任务未结束")
+	}
+}
+
 // ── 员工回复：接力 + 防环 ──────────────────────────────────────────────────────
 
 // setupChain：人类消息走群主兜底 → 辛西亚被触发；返回 chainID。
@@ -249,7 +367,7 @@ func setupChain(t *testing.T, d *V3Dispatcher, sender *fakeSender) string {
 	chain := sender.calls[0].envelope["chain"].(map[string]any)
 	chainID, _ := chain["id"].(string)
 	require.NotEmpty(t, chainID)
-	sender.calls = nil
+	sender.reset()
 	return chainID
 }
 
@@ -265,7 +383,11 @@ func TestDispatchAgentMessage_Relay(t *testing.T) {
 	d.DispatchAgentMessage(context.Background(), reply)
 
 	require.Len(t, sender.calls, 2)
-	first := sender.calls[0]
+	calls := sender.snapshot()
+	sort.Slice(calls, func(i, j int) bool {
+		return calls[i].placement["agent_id"].(string) < calls[j].placement["agent_id"].(string)
+	})
+	first := calls[0]
 	assert.Equal(t, "emp_gates", first.placement["agent_id"])
 	assert.Equal(t, domain.PlatformOpenClaw, first.platform)
 	chain := first.envelope["chain"].(map[string]any)
@@ -277,30 +399,68 @@ func TestDispatchAgentMessage_Relay(t *testing.T) {
 	assert.Equal(t, "agent", from["type"])
 	assert.Equal(t, "emp_cynthia", from["id"])
 
-	second := sender.calls[1]
+	second := calls[1]
 	assert.Equal(t, "emp_olivia", second.placement["agent_id"])
 	assert.Equal(t, 1, second.envelope["chain"].(map[string]any)["depth"])
 	assert.Empty(t, sink.msgs, "正常接力不产生系统消息")
 }
 
-func TestDispatchAgentMessage_VisitedEmployeeBlocked(t *testing.T) {
+func TestDispatchAgentMessage_RequesterCallbackRelays(t *testing.T) {
 	d, _, sender, sink, _ := newDispatcherForTest()
 	chainID := setupChain(t, d, sender)
 
-	// 辛西亚 → 盖茨（depth 1，visited: cynthia, gates）
+	// 辛西亚(0) → @盖茨(1)
 	d.DispatchAgentMessage(context.Background(), &domain.Message{
 		ID: "a1", ChannelID: "g_album", SenderID: "emp_cynthia", SenderType: "agent",
 		Content: "收到，@盖茨 请继续推进。",
 		Meta:    &domain.MessageMeta{ChainID: chainID, Depth: 0},
 	})
 	require.Len(t, sender.calls, 1)
-	sender.calls = nil
+	sender.reset()
 
-	// 盖茨的回复 @ 回辛西亚 → 已在 visited → 拦截
+	// 盖茨(1) 完成后 @ 回派活人辛西亚回报 → 必须放行（不然群主收不到回报、不会继续推进）
 	d.DispatchAgentMessage(context.Background(), &domain.Message{
 		ID: "a2", ChannelID: "g_album", SenderID: "emp_gates", SenderType: "agent",
-		Content: "@辛西亚 已经同步过了",
+		Content: "@辛西亚 技术方案已完成，请查收。",
 		Meta:    &domain.MessageMeta{ChainID: chainID, Depth: 1, FromEmployeeID: "emp_cynthia"},
+	})
+
+	require.Len(t, sender.calls, 1)
+	env := sender.calls[0].envelope
+	assert.Equal(t, "emp_cynthia", sender.calls[0].placement["agent_id"])
+	chain := env["chain"].(map[string]any)
+	assert.Equal(t, 2, chain["depth"])
+	assert.Equal(t, "emp_gates", chain["from_employee_id"])
+	assert.Empty(t, sink.msgs, "回报给派活人是正常接力，不应触发防环提示")
+}
+
+func TestDispatchAgentMessage_VisitedNonRequesterBlocked(t *testing.T) {
+	d, _, sender, sink, _ := newDispatcherForTest()
+	chainID := setupChain(t, d, sender)
+
+	// 辛西亚(0) → 盖茨(1)
+	d.DispatchAgentMessage(context.Background(), &domain.Message{
+		ID: "a1", ChannelID: "g_album", SenderID: "emp_cynthia", SenderType: "agent",
+		Content: "收到，@盖茨 请继续推进。",
+		Meta:    &domain.MessageMeta{ChainID: chainID, Depth: 0},
+	})
+	require.Len(t, sender.calls, 1)
+	sender.reset()
+
+	// 盖茨(1) → 奥利维亚(2)
+	d.DispatchAgentMessage(context.Background(), &domain.Message{
+		ID: "a2", ChannelID: "g_album", SenderID: "emp_gates", SenderType: "agent",
+		Content: "@奥利维亚 文案准备一下。",
+		Meta:    &domain.MessageMeta{ChainID: chainID, Depth: 1, FromEmployeeID: "emp_cynthia"},
+	})
+	require.Len(t, sender.calls, 1)
+	sender.reset()
+
+	// 奥利维亚(2) @ 回首跳的辛西亚（不是自己的派活人盖茨）→ 仍在 visited → 拦截
+	d.DispatchAgentMessage(context.Background(), &domain.Message{
+		ID: "a3", ChannelID: "g_album", SenderID: "emp_olivia", SenderType: "agent",
+		Content: "@辛西亚 文案已出",
+		Meta:    &domain.MessageMeta{ChainID: chainID, Depth: 2, FromEmployeeID: "emp_gates"},
 	})
 
 	assert.Empty(t, sender.calls)
@@ -319,7 +479,7 @@ func TestDispatchAgentMessage_DepthLimitBlocked(t *testing.T) {
 	state := &ChainState{
 		ID: chainID, Depth: 3,
 		Visited: map[string]bool{"emp_cynthia": true, "emp_gates": true, "emp_olivia": true, "emp_stella": true},
-		MaxHops: MaxRelayHops,
+		MaxHops: 3,
 	}
 	d.Chains().PutForTarget(chainID, "emp_stella", state)
 
@@ -359,6 +519,57 @@ func TestDispatchAgentMessage_FallbackStateWhenRegistryMisses(t *testing.T) {
 	chain := sender.calls[0].envelope["chain"].(map[string]any)
 	assert.Equal(t, "chain-unknown", chain["id"])
 	assert.Equal(t, 1, chain["depth"])
+}
+
+func TestDispatchAgentMessage_CrossChannelMention(t *testing.T) {
+	d, store, sender, sink, _ := newDispatcherForTest()
+	// 本群成员里没有盖茨（模拟：资料室只有知识库检索员，@索菲娅 同步待办）
+	store.info.MemberEmployeeIDs = []string{"emp_cynthia", "emp_olivia"}
+	chainID := setupChain(t, d, sender)
+
+	d.DispatchAgentMessage(context.Background(), &domain.Message{
+		ID: "a_cross", ChannelID: "g_album", SenderID: "emp_cynthia", SenderType: "agent",
+		Content: "@盖茨 郜老师交办一件待办，请同步到你的清单",
+		Meta:    &domain.MessageMeta{ChainID: chainID, Depth: 0},
+	})
+
+	require.Len(t, sender.calls, 1, "群/项目组内 @ 不在本群的员工也要投递，不能静默丢弃")
+	assert.Equal(t, "emp_gates", sender.calls[0].placement["agent_id"])
+	assert.Empty(t, sink.msgs, "正常跨群接力不产生系统消息")
+}
+
+func TestOnAgentMessage_WrapUpAutoStopsNudge(t *testing.T) {
+	d, store, _, sink, _ := newDispatcherForTest()
+	store.nudgeEnabled = true
+
+	// 非群主发【结项汇报】（子任务收尾）→ 不能误关整个频道的督促
+	d.OnAgentMessage(context.Background(), &domain.Message{
+		ID: "w1", ChannelID: "g_album", SenderID: "emp_gates", SenderType: "agent",
+		Content: "【结项汇报】\n完成：子任务完成",
+	})
+	assert.Empty(t, store.nudgeStopped)
+	assert.Empty(t, sink.msgs)
+
+	// 群主发【结项汇报】→ 自动关闭督促 + 系统提示
+	d.OnAgentMessage(context.Background(), &domain.Message{
+		ID: "w2", ChannelID: "g_album", SenderID: "emp_cynthia", SenderType: "agent",
+		Content: "【结项汇报】\n完成：项目全部交付",
+	})
+	assert.Equal(t, []string{"g_album"}, store.nudgeStopped)
+	require.Len(t, sink.msgs, 1)
+	assert.Contains(t, sink.msgs[0].Content, "自动关闭督促")
+	assert.Equal(t, "wrapup", sink.msgs[0].Meta.Chips[0].Type)
+}
+
+func TestOnAgentMessage_NoStopWhenNudgeAlreadyOff(t *testing.T) {
+	d, store, _, sink, _ := newDispatcherForTest()
+	store.nudgeEnabled = false
+	d.OnAgentMessage(context.Background(), &domain.Message{
+		ID: "w3", ChannelID: "g_album", SenderID: "emp_cynthia", SenderType: "agent",
+		Content: "【结项汇报】\n完成：交付",
+	})
+	assert.Empty(t, store.nudgeStopped)
+	assert.Empty(t, sink.msgs, "督促本来就没开，不需要再广播")
 }
 
 func TestDispatchAgentMessage_NoMentionDoesNothing(t *testing.T) {
@@ -412,6 +623,97 @@ func TestDispatchNudge_Errors(t *testing.T) {
 	err = d.DispatchNudge(context.Background(), "g_missing", "emp_cynthia", 1)
 	assert.True(t, errors.Is(err, ErrChannelNotFound))
 	assert.Empty(t, sender.calls)
+}
+
+func TestDispatchNudge_IncludesLiveStatuses(t *testing.T) {
+	d, store, sender, _, _ := newDispatcherForTest()
+	store.employees[0].Status = "IDLE"    // 辛西亚（群主）
+	store.employees[1].Status = "IDLE"    // 盖茨
+	store.employees[2].Status = "WORKING" // 奥利维亚
+
+	err := d.DispatchNudge(context.Background(), "g_album", "emp_cynthia", 3)
+	require.NoError(t, err)
+
+	require.Len(t, sender.calls, 1)
+	text := sender.calls[0].envelope["content"].(map[string]any)["text"].(string)
+	assert.Contains(t, text, "督促巡检")
+	assert.Contains(t, text, "盖茨")
+	assert.Contains(t, text, "IDLE")
+	assert.Contains(t, text, "奥利维亚")
+	assert.Contains(t, text, "WORKING")
+	assert.Contains(t, text, "不要重复 @", "正在工作的员工不应被打扰")
+	assert.Contains(t, text, "未交付任务", "空闲员工要派活")
+	assert.Contains(t, text, "结项汇报", "全部交付后应输出结项汇报卡")
+}
+
+// ── 结项汇报 ──────────────────────────────────────────────────────────────────
+
+func TestDispatchWrapUp(t *testing.T) {
+	d, _, sender, sink, _ := newDispatcherForTest()
+
+	err := d.DispatchWrapUp(context.Background(), "g_album")
+	require.NoError(t, err)
+
+	require.Len(t, sender.calls, 1)
+	call := sender.calls[0]
+	assert.Equal(t, "emp_cynthia", call.placement["agent_id"])
+	assert.Equal(t, "wrapup", call.envelope["routing"].(map[string]any)["reason"])
+	text := call.envelope["content"].(map[string]any)["text"].(string)
+	for _, sec := range []string{"结项汇报", "完成：", "做了什么", "产出位置", "待你确认的口径/事项", "待排版内容"} {
+		assert.Contains(t, text, sec)
+	}
+	chain := call.envelope["chain"].(map[string]any)
+	assert.Equal(t, 0, chain["depth"])
+
+	require.Len(t, sink.msgs, 1)
+	assert.Contains(t, sink.msgs[0].Content, "结项汇报")
+	assert.Equal(t, "wrapup", sink.msgs[0].Meta.Chips[0].Type)
+}
+
+func TestDispatchWrapUp_Errors(t *testing.T) {
+	d, store, sender, _, _ := newDispatcherForTest()
+
+	store.info = nil
+	assert.True(t, errors.Is(d.DispatchWrapUp(context.Background(), "g_missing"), ErrChannelNotFound))
+
+	store.info = &domain.ChannelRoutingInfo{ID: "g_album", Type: "group"}
+	err := d.DispatchWrapUp(context.Background(), "g_album")
+	assert.True(t, errors.Is(err, ErrInvalidArgument), "无群主 → 参数错误")
+
+	store.info = &domain.ChannelRoutingInfo{ID: "g_album", Type: "group", OwnerID: "emp_noplace"}
+	err = d.DispatchWrapUp(context.Background(), "g_album")
+	assert.Error(t, err, "群主没有安置 → 报错")
+	assert.Empty(t, sender.calls)
+}
+
+func TestDispatchWrapUp_BusyOwner(t *testing.T) {
+	d, _, sender, sink, _ := newDispatcherForTest()
+	sender.block = make(chan struct{})
+	sender.started = make(chan string, 1)
+
+	done := make(chan struct{})
+	go func() {
+		d.DispatchHumanMessage(context.Background(), humanMsg("@辛西亚 先处理这个长任务"))
+		close(done)
+	}()
+	select {
+	case <-sender.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("群主任务未开始")
+	}
+
+	err := d.DispatchWrapUp(context.Background(), "g_album")
+	assert.True(t, errors.Is(err, ErrEmployeeBusy))
+	require.Len(t, sender.calls, 1, "忙碌的群主不应收到第二个任务")
+	require.Len(t, sink.msgs, 1)
+	assert.Contains(t, sink.msgs[0].Content, "稍后再请求")
+
+	close(sender.block)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("长任务未结束")
+	}
 }
 
 // ── 纯函数：信封构建 ──────────────────────────────────────────────────────────

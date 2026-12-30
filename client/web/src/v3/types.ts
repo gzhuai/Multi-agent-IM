@@ -57,6 +57,25 @@ export interface ChannelMember {
   display_name?: string;
 }
 
+export interface WorkspaceEntry {
+  name: string;
+  path: string; // 相对 workspace 的路径
+  is_dir: boolean;
+  size: number;
+  mod_time: string;
+  kind: string; // dir | markdown | text | image | document | file
+  summary?: string;
+}
+
+export interface WorkspaceListing {
+  employee_id: string;
+  employee_name: string;
+  path: string;
+  parent: string;
+  has_work_dir: boolean;
+  entries: WorkspaceEntry[];
+}
+
 export interface AnnouncementDoc {
   name: string;
   size?: string;
@@ -284,6 +303,7 @@ export const PLATFORMS: Record<string, { name: string; emoji: string; color: str
   hermes: { name: "Hermes", emoji: "🔮", color: "#8B5CF6" },
   claude_code: { name: "Claude Code", emoji: "⚡", color: "#00C2A8" },
   codex: { name: "Codex", emoji: "🧠", color: "#10A37F" },
+  deepseek_harness: { name: "DeepSeek Harness", emoji: "🛰️", color: "#4D6BFE" },
   local_dev: { name: "local_dev", emoji: "🧪", color: "#0EA5E9" },
 };
 

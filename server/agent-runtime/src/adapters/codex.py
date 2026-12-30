@@ -42,6 +42,10 @@ from adapters.base import (
     format_review_for_prompt,
     progress_heartbeat,
     register_adapter,
+    collab_channel_hint,
+    requester_report_hint,
+    stage_report_hint,
+    wrapup_report_hint,
     review_auto_approve,
 )
 from adapters.docs import write_role_docs
@@ -307,6 +311,12 @@ class CodexAdapter(AgentPlatformAdapter):
                 lines.append(str(h.get("content") or "")[:200])
         if sender:
             lines.append(f"（来自 {sender} 的任务）")
+        report_hint = requester_report_hint(envelope)
+        if report_hint:
+            lines.append(report_hint)
+        lines.append(collab_channel_hint())
+        lines.append(wrapup_report_hint())
+        lines.append(stage_report_hint())
         lines.append(text or "（空消息）")
         return "\n".join(lines)
 

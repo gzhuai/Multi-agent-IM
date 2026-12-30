@@ -42,6 +42,10 @@ from adapters.base import (
     format_review_for_prompt,
     progress_heartbeat,
     register_adapter,
+    collab_channel_hint,
+    requester_report_hint,
+    stage_report_hint,
+    wrapup_report_hint,
     review_auto_approve,
 )
 from adapters.docs import write_role_docs
@@ -68,15 +72,26 @@ def hermes_profile_name(agent_id: str) -> str:
 
 
 def parse_hermes_cli_output(stdout: str, stderr: str = "") -> dict[str, str]:
-    """解析 `hermes chat -Q` 输出：去 ANSI / 去 ⚠ 告警噪音；从 stderr 取 session_id。"""
+    """解析 `hermes chat -Q` 输出：去 ANSI / 去 ⚠ 告警与工具预览噪音；从 stderr 取 session_id。"""
     clean = _ANSI_RE.sub("", stdout or "").replace("\r\n", "\n").replace("\r", "\n")
     lines: list[str] = []
-    for line in clean.split("\n"):
-        s = line.strip()
+    skip_diff = False
+    for raw in clean.split("\n"):
+        s = raw.strip()
         if not s:
+            skip_diff = False
             continue
         if s.startswith("⚠") or "tirith security scanner enabled" in s:
             continue
+        # Hermes CLI 会在写文件工具后打印本地 diff 预览（`┊ review diff` + unified diff），
+        # 不属于最终回复；丢弃，避免污染 IM 消息。
+        if s.startswith("┊"):
+            skip_diff = "review diff" in s
+            continue
+        if skip_diff:
+            if s.startswith(("@@", "a/", "b/", "+", "-", "… omitted")) or raw.startswith((" ", "\t")):
+                continue
+            skip_diff = False
         lines.append(s)
     text = "\n".join(lines).strip()
     m = _SESSION_RE.search(stderr or "")
@@ -340,6 +355,12 @@ class HermesAdapter(AgentPlatformAdapter):
                 lines.append(str(h.get("content") or "")[:200])
         if sender:
             lines.append(f"（来自 {sender} 的任务）")
+        report_hint = requester_report_hint(envelope)
+        if report_hint:
+            lines.append(report_hint)
+        lines.append(collab_channel_hint())
+        lines.append(wrapup_report_hint())
+        lines.append(stage_report_hint())
         lines.append(text or "（空消息）")
         return "\n".join(lines)
 

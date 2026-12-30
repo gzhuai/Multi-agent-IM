@@ -269,6 +269,24 @@ func TestEmployeeService_Create_PlatformCaseInsensitive(t *testing.T) {
 	assert.Equal(t, domain.PlatformOpenClaw, emp.Platform)
 }
 
+func TestEmployeeService_Create_DeepSeekHarnessPlatform(t *testing.T) {
+	store := newFakeEmployeeStore()
+	svc := NewEmployeeService(store, nil)
+	emp, err := svc.Create(context.Background(), CreateEmployeeRequest{
+		Name:      "DSH 分析师",
+		Platform:  "deepseek_harness",
+		Placement: &PlacementRequest{Workspace: "D:/projects/research"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "deepseek_harness", emp.Platform)
+	assert.Equal(t, "🛰️", emp.AvatarEmoji)
+	assert.True(t, emp.IsRealWorker, "deepseek_harness 是真实执行工人")
+	assert.Equal(t, "D:/projects/research", emp.Placement.Workspace)
+
+	_, err = svc.Create(context.Background(), CreateEmployeeRequest{Name: "未知平台员工", Platform: "unknown_x"})
+	assert.True(t, errors.Is(err, ErrInvalidArgument))
+}
+
 func TestEmployeeService_Create_Validation(t *testing.T) {
 	svc := NewEmployeeService(newFakeEmployeeStore(), nil)
 

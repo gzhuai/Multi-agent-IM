@@ -20,6 +20,7 @@ import type {
   NudgeNowResult,
   QuickPrompt,
   ReviewWorkflow,
+  WorkspaceListing,
 } from "./types";
 
 // v3 dev 默认用户（与 scripts/seed-v3-demo.sql 中的 users.id 一致；未登录时使用）
@@ -34,13 +35,18 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const { token, userId, username } = useAuthStore.getState();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = { ...(extra ?? {}) };
   const uid = userId || DEV_USER_ID;
   if (uid) headers["X-User-ID"] = uid;
   if (username) headers["X-Username"] = username;
   if (token) headers["Authorization"] = `Bearer ${token}`;
+  return headers;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers = authHeaders({ "Content-Type": "application/json" });
 
   let resp: Response;
   try {
@@ -123,6 +129,8 @@ export const api = {
     setNudge: (id: string, body: { enabled?: boolean; interval?: number }) =>
       patch<ConversationSettings>(`/api/conversations/${enc(id)}/nudge`, body),
     nudgeNow: (id: string) => post<NudgeNowResult>(`/api/conversations/${enc(id)}/nudge`, {}),
+    wrapUp: (id: string) =>
+      post<{ ok: boolean; message: string }>(`/api/conversations/${enc(id)}/wrapup`, {}),
     contextOp: (id: string, op: "compress" | "archive" | "reset") =>
       post<ContextOpResult>(`/api/conversations/${enc(id)}/context/${op}`, {}),
     archives: (id: string) =>
@@ -178,6 +186,28 @@ export const api = {
   ops: {
     restartGateway: () =>
       post<{ ok: boolean; message?: string }>("/api/ops/restart-gateway", {}),
+  },
+  workspaces: {
+    list: (empId: string, path = "") =>
+      get<WorkspaceListing>(`/api/workspaces/${enc(empId)}/files?path=${enc(path)}`),
+    file: async (empId: string, path: string, download = false): Promise<Response> => {
+      let resp: Response;
+      try {
+        resp = await fetch(
+          `/api/workspaces/${enc(empId)}/file?path=${enc(path)}${download ? "&download=1" : ""}`,
+          { headers: authHeaders() },
+        );
+      } catch (e) {
+        throw new ApiError(0, `无法连接服务：${e instanceof Error ? e.message : String(e)}`);
+      }
+      if (resp.status === 401 && useAuthStore.getState().token) {
+        useAuthStore.getState().logout();
+      }
+      if (!resp.ok) throw new ApiError(resp.status, `HTTP ${resp.status}`);
+      return resp;
+    },
+    openNative: (empId: string, path: string, reveal = false) =>
+      post<{ ok: boolean; message: string }>(`/api/workspaces/${enc(empId)}/open`, { path, reveal }),
   },
   approvals: {
     list: (channelId?: string) =>

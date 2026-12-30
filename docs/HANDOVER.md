@@ -21,7 +21,8 @@
 | **OpenClaw（v3.1）** | ✅ **真连上（可多员工）** | `openclaw` 适配器（CLI 模式）：provision 调 `openclaw agents add <id> --non-interactive --workspace <dir>` 创建隔离 agent（独立 workspace/agentDir/sessions/auth，`~/.openclaw/agents/<id>`），并用 `openclaw models --agent <id> auth paste-api-key` 写该 agent 的 DeepSeek 鉴权；send 用 `openclaw agent --local --agent <id> --message <prompt> --json`；默认执行前需人类审批 |
 | **Codex（v3.1）** | 🟡 适配器已接入 / 真机 E2E 待 provider | `codex` 适配器调本机 `codex exec --json --skip-git-repo-check --sandbox workspace-write --output-last-message <tmp> -`，默认需审批；CLI 已安装（0.180.0，`~/.local/bin/codex`）；本机 provider `api.ofox.ai` 网络不可达且 Codex 只支持 Responses API，故真机回复待 provider 恢复后验证（单测覆盖解析/审批/拒绝） |
 | **Hermes（v3.1）** | ✅ **真连上（可多员工）** | `hermes` 适配器一员工一 profile：provision 调 `hermes profile create <name> --clone`（独立配置/记忆/session/skills/SOUL.md，`~/.hermes/profiles/<name>`），send 用 `hermes --profile <name> chat -q <prompt> -Q`；默认执行前需人类审批 |
-| Codex / Grok Bot / Antigravity / Trae / WorkBuddy / DeepSeek Harness | ❌ 未开始 | |
+| **DeepSeek Harness（DSH，v3.1）** | ✅ **真连上** | `deepseek_harness` 适配器调本机 `dsh --profile headless --json --permission-mode workspace-write --approval-policy never <prompt>`（CLI 0.2.2-rc.5，`/Applications/DeepSeek Harness.app/.../dsh`）；provision 写 `SOUL.md`，默认执行前需人类审批；会话按（员工×频道）持久化在 `data/adapters/deepseek_harness/<id>/sessions.json`（旧 session 失效自动重试一次）；回复带 `dsh headless · session <id>` 工具卡 |
+| Grok Bot / Antigravity / Trae / WorkBuddy | ❌ 未开始 | |
 
 **不是预设剧本**：只有种子数据（7 个员工、2 个项目组、3 条初始消息）是预置的；之后的消息路由、DeepSeek 生成回复、回复里 @ 了谁就触发下一跳接力、Claude Code 执行，全部是真实的（Adapter Host 日志可见 `POST https://api.deepseek.com/chat/completions 200 OK` / `claude -p` 用量）。
 
@@ -39,6 +40,7 @@
 | Claude Code CLI | 已安装并登录（`claude --version`） | 只有测「真实 Claude Code 员工」才需要 |
 | Hermes Agent CLI | 已安装（`hermes --version`，本机 v0.18.0，已配置 provider） | 测「真实 Hermes 员工」才需要 |
 | OpenClaw CLI | 已安装（`openclaw --version`，本机 2026.7.1，需 Node ≥22.22.3；wrapper 在 `~/.local/bin/openclaw`；已装 `@openclaw/deepseek-provider` 插件并配置 `~/.openclaw/.env` 的 `DEEPSEEK_API_KEY`） | 测「真实 OpenClaw 员工」才需要 |
+| DeepSeek Harness CLI | 已安装（`/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh --version`，本机 0.2.2-rc.5；鉴权走进程环境变量 `DEEPSEEK_API_KEY`，LaunchAgent 由 `scripts/run-v3-daemon.sh` source `~/.zshrc` 注入） | 测「真实 DeepSeek Harness 员工」才需要 |
 | DeepSeek API Key | — | local_dev 员工生成回复用（在 `.env` 里配置） |
 
 ### 1.1 拉代码
@@ -225,6 +227,7 @@ server/agent-runtime/          # Python：Adapter Host
   src/adapters/claude_code.py  # Claude Code 工人适配器（claude -p CLI，真实执行）
   src/adapters/hermes.py       # Hermes 适配器（hermes chat -q CLI，真实执行，默认需审批）
   src/adapters/codex.py        # Codex 适配器（codex exec --json，默认需审批）
+  src/adapters/deepseek_harness.py # DeepSeek Harness 适配器（dsh --profile headless --json；按频道续 session，默认需审批）
   src/adapters/approval_store.py # 审批记录 DB 持久化（approvals 表）
   src/adapters/docs.py         # 写 SOUL.md / 角色文档
   src/api/grpc_server.py       # 挂载 /adapters 路由（+ 旧 v2 接口保留）
@@ -251,11 +254,11 @@ cd server/api-gateway && go test ./... -count=1 && go vet ./...
 
 # Python（agent-runtime）
 cd server/agent-runtime && python -m pytest tests/ -q
-# 预期：217 passed, 6 skipped
+# 预期：236 passed, 6 skipped
 
 # 前端
 cd client/web && npm test && npm run build
-# 预期：10 passed；build 通过
+# 预期：18 passed；build 通过
 ```
 
 ---
@@ -264,7 +267,7 @@ cd client/web && npm test && npm run build
 
 1. **OpenClaw 已真连（v3.1）**：CLI 模式一员工一隔离 agent；LaunchAgent 服务已修复（2026-12-24 跑过 `openclaw gateway install --force`，现指向 Node 22.23.4-6，gateway 运行中 pid 13025 / 127.0.0.1:18789）；适配器用 `--local` 不依赖 gateway 进程
 2. **Hermes 已真连（v3.1）**：一员工一 profile（`hermes profile create --clone` + `--profile` 调用）；每次回复为新 session，上下文靠信封 recent_messages 拼入 prompt；默认执行前需人类审批（`placement.config.require_approval=false` 或 `HERMES_REQUIRE_APPROVAL=0` 可关）
-3. **审批往返已实现（v3.1）**：内存 pending futures 仍是实时决策来源；每次审批（pending→approved/denied/timeout）持久化到 PostgreSQL `approvals` 表（`04-approvals.sql` + `adapters/approval_store.py`）；Adapter Host 重启时遗留 pending 自动标记 timeout；`GET /api/approvals` 刷新恢复卡片；Claude Code / Hermes / OpenClaw / Codex 默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
+3. **审批往返已实现（v3.1）**：内存 pending futures 仍是实时决策来源；每次审批（pending→approved/denied/timeout）持久化到 PostgreSQL `approvals` 表（`04-approvals.sql` + `adapters/approval_store.py`）；Adapter Host 重启时遗留 pending 自动标记 timeout；`GET /api/approvals` 刷新恢复卡片；Claude Code / Hermes / OpenClaw / Codex / DeepSeek Harness 默认执行前需审批（`placement.config.require_approval=false` 或各自 `*_REQUIRE_APPROVAL=0` 可关）
 4. **鉴权已接入（v3.1）**：前端 → Vite 代理 → API Gateway JWT；im-core :8080 仍为开发直连端口，仅应监听本机/内网
 5. **私聊 + 未读数已实现（v3.1）**：左侧「发起私聊」→ `POST /api/channels/direct`（幂等），私聊无需 @ 直连对方员工；`GET /api/channels` 返回 `unread_count` 与 `last_message` / `last_message_sender_*` / `last_message_at`，进入频道 / 新消息到达自动 `POST /api/channels/{id}/read`；侧栏所有频道都显示最新消息预览
 6. **办公室运维已做实（v3.1）**：「重启网关」→ `POST /api/ops/restart-gateway`（Adapter Host 适配器重载）；「渠道配置」→ 真实渠道模板弹窗；「定时任务」→ 实时展示各项目组督促巡检开关/间隔/已巡检次数/上次时间
@@ -274,6 +277,7 @@ cd client/web && npm test && npm run build
 9. **成员状态持久化（v3.1）**：事件桥把 `thinking/tool_executing/approval_needed/agent_done` 映射为 `THINKING/WORKING/WAITING/IDLE` 写回 `agents.status`；前端刷新后以员工状态兜底显示（实时仍优先 agent_event）。
 10. **路径级审批 / 工作区边界（未来待解决）**：当前审批为「频道级 always/off（`PATCH /api/conversations/{id}/approval`）+ 适配器整轮任务级」；无法在平台层看到外部 CLI 具体读写了哪些路径。目标：工作区内自动执行；工作区外 / 删除 / 外发 / 超预算才审批。实现路径：① 先按载体开沙箱/工作区限制（Codex `--sandbox workspace-write` 已带、OpenClaw `tools.fs.workspaceOnly` / `agents.defaults.sandbox`、Claude Code / Hermes 各自权限配置）；② 建平台级工具网关（MCP/代理）统一拦截文件与命令调用，按路径策略自动/审批，并给员工名片加审批策略配置。
 11. **评审工作流限制（v3.1）**：同一频道同时只消费最新活跃工作流（`FindActiveReviewWorkflow`）；平台发起的工作流任务带 `context.review.auto_approve=true`，跳过适配器级人工审批（文档评审/修订属低风险自动任务；普通用户消息仍走审批）；评审官回复直接以 agent 消息形式可见，结构化结论另存 `document_reviews`。
+12. **DeepSeek Harness（DSH）已真连（v3.1）**：`deepseek_harness` 适配器一员工一默认工作区（不填 `placement.workspace` 时用 `data/adapters/deepseek_harness/<id>/workspace`，后续可改指向独立目录）；会话按（员工×频道）持久化 `sessions.json`（旧 session 失效自动重试一次）；回复工具卡 `dsh headless · session <id>`；dsh 鉴权读进程环境 `DEEPSEEK_API_KEY` —— LaunchAgent 由 `scripts/run-v3-daemon.sh` source `~/.zshrc` 注入（source 期间临时关 `set -u`，否则 `_WORKBUDDY_NODE_BIN` 未定义会中断、后面的 key 导出丢失导致 dsh 401）。当前「研究组」频道审批模式为 `off`，故该频道内免审批；默认 `require_approval=true` 的审批往返（`GET /api/approvals` → `POST /api/approvals/{id}` → 真实 dsh 执行）已在直连 smoke 真机验证。
 
 ---
 
@@ -286,6 +290,7 @@ cd client/web && npm test && npm run build
 | 左下角一直「连接中…」/ WebSocket 未连接 | `/ws` 代理需走 vite → 8080；检查 im-core 是否在 8080 监听；浏览器 `ws://localhost:5173/ws?user_id=…` 是否能握手 |
 | 发消息没有回复 | ① im-core 日志有无 `v3 route (…): @定向触发/群主兜底`；② Adapter Host 日志有无 `POST /adapters/{platform}/send`；③ 频道是否设了 `owner_id`、目标员工是否有 placement；④ Redis 没起会导致事件流没有但回复仍应能落库 |
 | DeepSeek 报 401/超时 | `.env` 的 `DEEPSEEK_API_KEY`；local_dev 失败会退化成一个固定兜底回复（日志有 `local_dev generate failed`） |
+| DeepSeek Harness（dsh）报 401 `api key … invalid` | 检查 Adapter Host 进程是否有 `DEEPSEEK_API_KEY`：LaunchAgent 走 `scripts/run-v3-daemon.sh`（source `~/.zshrc`）；`.env` 里是占位符，只在进程环境没有该变量时才会被 `load_dotenv` 采用 |
 | `@ClaudeCode` 回复报错「claude CLI 未找到」 | 新机器要装 Claude Code CLI 并登录：`claude --version`；`claude` 交互登录一次 |
 | OpenClaw 创建员工报 503 | 预期行为（未安装）；等装了 OpenClaw 并配好 `OPENCLAW_BASE_URL` 再测 |
 | 端口被占 | 5173（前端）/ 8080（im-core）/ 50051（Adapter Host）/ 5432 / 6379；先停掉旧进程 |

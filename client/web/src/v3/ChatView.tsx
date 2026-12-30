@@ -7,6 +7,8 @@ import { avatarEmoji, avatarGrad, fmtTime, fmtTokens } from "./ui";
 import { useV3Store } from "./store";
 import { ApprovalCard } from "./ApprovalCard";
 import { Markdown } from "./Markdown";
+import { ReportCard, StageReportCard } from "./ReportCard";
+import { parseReportCard, parseStageReport } from "./reportCardParser";
 import { api } from "./api";
 import { copyText, docNameFromMessage, messagesToMarkdown } from "./format";
 import type { ChatMessage, Employee, MessageChip, RouteInfo, ToolBlock } from "./types";
@@ -51,10 +53,10 @@ function Chips({ chips }: { chips?: MessageChip[] }) {
             </div>
           );
         }
-        if (c.type === "nudge" || c.type === "workflow") {
+        if (c.type === "nudge" || c.type === "workflow" || c.type === "wrapup") {
           return (
             <div key={i} className="relay-chip">
-              <b>{c.type === "nudge" ? "督促" : "评审工作流"}</b> · {c.text}
+              <b>{c.type === "nudge" ? "督促" : c.type === "wrapup" ? "结项汇报" : "评审工作流"}</b> · {c.text}
             </div>
           );
         }
@@ -157,6 +159,8 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
   const role = emp?.role || "";
   const platform = emp?.platform;
   const isOwner = !!ownerId && ownerId === msg.sender_id;
+  const report = parseReportCard(msg.content);
+  const stage = report ? null : parseStageReport(msg.content);
   return (
     <div className="msg-row agent">
       <div
@@ -179,7 +183,25 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
           <MessageActions msg={msg} employees={employees} canSaveDoc />
         </div>
         <div className="bubble">
-          <Markdown>{msg.content}</Markdown>
+          {report ? (
+            <>
+              <ReportCard data={report} />
+              <details className="rc-raw">
+                <summary>查看原文</summary>
+                <Markdown>{msg.content}</Markdown>
+              </details>
+            </>
+          ) : stage ? (
+            <>
+              <StageReportCard data={stage} />
+              <details className="rc-raw">
+                <summary>查看原文</summary>
+                <Markdown>{msg.content}</Markdown>
+              </details>
+            </>
+          ) : (
+            <Markdown>{msg.content}</Markdown>
+          )}
           <ToolBlocks blocks={msg.meta?.tool_blocks} />
         </div>
         <Chips chips={msg.meta?.chips} />
@@ -190,20 +212,60 @@ function MessageRow({ msg, employees, ownerId, routeInfo, onOpenProfile }: RowPr
 
 export function ChatView({ onOpenProfile, onOpenModels }: Props) {
   const store = useV3Store();
-  const { activeChannelId, channels, employees, settingsByChannel, messagesByChannel, thinking, routeByMessage, approvalsByChannel, documentsByChannel, quickPrompts } = store;
+  const { activeChannelId, channels, employees, settingsByChannel, membersByChannel, messagesByChannel, thinking, routeByMessage, approvalsByChannel, documentsByChannel, quickPrompts } = store;
   const channel = channels.find((c) => c.id === activeChannelId) || null;
   const settings = activeChannelId ? settingsByChannel[activeChannelId] : undefined;
   const messages = activeChannelId ? messagesByChannel[activeChannelId] ?? [] : [];
-  const thinkingNow = activeChannelId ? thinking[activeChannelId] : undefined;
+  const thinkingMap = activeChannelId ? thinking[activeChannelId] : undefined;
+  const thinkingAgents = useMemo(
+    () =>
+      Object.values(thinkingMap ?? {}).sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)),
+    [thinkingMap],
+  );
+  const thinkingKey = thinkingAgents.map((a) => `${a.agentId}:${a.startedAt ?? 0}`).join("|");
   const approvals = activeChannelId ? approvalsByChannel[activeChannelId] ?? [] : [];
+
+  // @提及只允许选当前频道的员工成员（含群主）——不在本群的人不该出现在候选里
+  const agentMemberIds = useMemo(() => {
+    if (!activeChannelId) return null;
+    const ms = membersByChannel[activeChannelId];
+    if (!ms) return null;
+    const ids = new Set(ms.filter((m) => m.member_type === "agent").map((m) => m.member_id));
+    const ownerId = settingsByChannel[activeChannelId]?.owner_id;
+    if (ownerId) ids.add(ownerId);
+    return ids;
+  }, [activeChannelId, membersByChannel, settingsByChannel]);
 
   const [draft, setDraft] = useState("");
   const [pop, setPop] = useState<null | { kind: "mention" | "slash" | "quick"; query: string }>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [qpTitle, setQpTitle] = useState("");
   const [qpContent, setQpContent] = useState("");
   const [nowTick, setNowTick] = useState(() => Date.now());
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const composerToolsRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+
+  // 顶部「更多」菜单：点外面 / 按 Esc 收起
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (target && moreRef.current?.contains(target)) return;
+      setMoreOpen(false);
+    };
+    const onDocKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("keydown", onDocKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("keydown", onDocKeyDown);
+    };
+  }, [moreOpen]);
 
   // 输入框随内容自动增高（最高 220px，超出内部滚动）
   useEffect(() => {
@@ -215,11 +277,32 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
 
   // 思考中每秒刷新已等待时长
   useEffect(() => {
-    if (!thinkingNow) return;
+    if (thinkingAgents.length === 0) return;
     setNowTick(Date.now());
     const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [thinkingNow?.agentId, thinkingNow?.startedAt]);
+  }, [thinkingKey, thinkingAgents.length]);
+
+  // 浮层（常见指令 / @提及 / 斜杠命令）：点击浮层和工具按钮以外的地方、或按 Esc 时关闭
+  useEffect(() => {
+    if (!pop) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (composerToolsRef.current?.contains(target)) return;
+      setPop(null);
+    };
+    const onDocKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setPop(null);
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    document.addEventListener("keydown", onDocKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocMouseDown);
+      document.removeEventListener("keydown", onDocKeyDown);
+    };
+  }, [pop]);
 
   const owner = useMemo(
     () => employees.find((e) => e.id === settings?.owner_id),
@@ -229,7 +312,7 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages.length, thinkingNow?.agentId, activeChannelId]);
+  }, [messages.length, thinkingKey, activeChannelId]);
 
   // 切换频道时清空输入与浮层
   useEffect(() => {
@@ -242,12 +325,13 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
     const q = pop.query;
     return employees.filter(
       (e) =>
-        !q ||
-        e.name.toLowerCase().includes(q) ||
-        (e.en_name || "").toLowerCase().includes(q) ||
-        (e.handle || "").toLowerCase().includes(q),
+        (!agentMemberIds || agentMemberIds.has(e.id)) &&
+        (!q ||
+          e.name.toLowerCase().includes(q) ||
+          (e.en_name || "").toLowerCase().includes(q) ||
+          (e.handle || "").toLowerCase().includes(q)),
     );
-  }, [pop, employees]);
+  }, [pop, employees, agentMemberIds]);
 
   const slashItems = useMemo(() => {
     if (!pop || pop.kind !== "slash") return [];
@@ -356,6 +440,10 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
     void store.nudgeNow(channel.id);
   };
 
+  const onWrapUp = () => {
+    void store.requestWrapUp(channel.id);
+  };
+
   const onInterval = (value: number) => {
     void store.setNudge(channel.id, { interval: value });
   };
@@ -432,61 +520,106 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
             </div>
           </div>
           <div className="ch-right" id="ch-right">
-            <div className="nudge-wrap" title="执行前审批：每条任务执行前弹审批卡；对话免审批：仅聊天，不弹审批（真实执行任务前请切回）">
-              <span className="label">
-                <Icon name="zap" />
-                审批
-              </span>
-              <button
-                className={`switch ${!approvalOff ? "on" : ""}`}
-                onClick={onToggleApproval}
-                aria-label="切换审批模式"
-              />
-              <span className="approval-mode-label">{approvalOff ? "对话免审批" : "执行前审批"}</span>
-            </div>
-            <div className="nudge-wrap" title="IM 侧定时器只唤醒群主检查进度">
-              <span className="label">
-                <Icon name="bell" />
-                督促
-              </span>
-              <button
-                className={`switch ${settings?.nudge_enabled ? "on" : ""}`}
-                onClick={onToggleNudge}
-                aria-label="切换督促巡检"
-              />
-              <select
-                className="nudge-interval"
-                value={settings?.nudge_interval ?? 30}
-                onChange={(e) => onInterval(Number(e.target.value))}
-                title="巡检间隔"
+            <div className="hdr-group">
+              <div className="nudge-wrap" title="执行前审批：每条任务执行前弹审批卡；对话免审批：仅聊天，不弹审批（真实执行任务前请切回）">
+                <span className="label">
+                  <Icon name="zap" />
+                  审批
+                </span>
+                <button
+                  className={`switch ${!approvalOff ? "on" : ""}`}
+                  onClick={onToggleApproval}
+                  aria-label="切换审批模式"
+                />
+                <span className="approval-mode-label">{approvalOff ? "免审批" : "需审批"}</span>
+              </div>
+              <div
+                className="nudge-wrap"
+                title="目标模式：开启后群主按间隔自动巡检并接续推进（每条巡检开新接力链）；群主输出【结项汇报】后会自动关闭，不用熬夜盯着"
               >
-                {NUDGE_INTERVALS.map((s) => (
-                  <option key={s} value={s}>
-                    {intervalLabel(s)}
-                  </option>
-                ))}
-              </select>
-              <button className="ctx-btn" onClick={onNudgeNow} title="立即让群主巡检一次">
-                <Icon name="zap" />
-                立即督促
-              </button>
-            </div>
-            <div className="ctx-bar">
-              <button className="ctx-btn" onClick={() => void copyConversation()} title="复制整段对话（Markdown 格式）">
-                复制对话
-              </button>
-              <button className="ctx-btn" onClick={() => onCtx("compress")}>
-                <Icon name="compress" />
-                压缩
-              </button>
-              <button className="ctx-btn" onClick={() => onCtx("archive")}>
-                <Icon name="archive" />
-                归档
-              </button>
-              <button className="ctx-btn danger" onClick={() => onCtx("reset")}>
-                <Icon name="reset" />
-                重置
-              </button>
+                <span className="label">
+                  <Icon name="bell" />
+                  督促
+                </span>
+                <button
+                  className={`switch ${settings?.nudge_enabled ? "on" : ""}`}
+                  onClick={onToggleNudge}
+                  aria-label="切换督促巡检"
+                />
+                <select
+                  className="nudge-interval"
+                  value={settings?.nudge_interval ?? 30}
+                  onChange={(e) => onInterval(Number(e.target.value))}
+                  title="巡检间隔"
+                >
+                  {NUDGE_INTERVALS.map((s) => (
+                    <option key={s} value={s}>
+                      {intervalLabel(s)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="hdr-actions">
+                <button className="ctx-btn" onClick={onNudgeNow} title="立即让群主巡检一次">
+                  <Icon name="zap" />
+                  立即督促
+                </button>
+                <button
+                  className="ctx-btn"
+                  onClick={onWrapUp}
+                  title="请群主输出结项汇报卡：完成了什么 / 做了什么 / 产出位置 / 待确认口径与事项 / 待排版内容"
+                >
+                  <Icon name="file" />
+                  结项汇报
+                </button>
+              </div>
+              <div className="more-wrap" ref={moreRef}>
+                <button
+                  className={`icon-btn more-btn ${moreOpen ? "active" : ""}`}
+                  onClick={() => setMoreOpen((v) => !v)}
+                  title="更多：复制对话 / 压缩 / 归档 / 重置"
+                  aria-label="更多操作"
+                >
+                  <Icon name="chevron" />
+                </button>
+                {moreOpen ? (
+                  <div className="more-menu">
+                    <button
+                      onClick={() => {
+                        setMoreOpen(false);
+                        void copyConversation();
+                      }}
+                    >
+                      复制对话（Markdown）
+                    </button>
+                    <button
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onCtx("compress");
+                      }}
+                    >
+                      压缩上下文
+                    </button>
+                    <button
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onCtx("archive");
+                      }}
+                    >
+                      归档并重置
+                    </button>
+                    <button
+                      className="danger"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onCtx("reset");
+                      }}
+                    >
+                      重置 Session
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             </div>
             <button className="icon-btn" onClick={store.toggleRight} title="收起 / 展开右侧面板">
               <Icon name="panel" />
@@ -532,14 +665,14 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
             />
           ))
         )}
-        {thinkingNow ? (
-          <div className="msg-row agent">
-            <div className="msg-avatar" style={{ background: avatarGrad(employees.find((e) => e.id === thinkingNow.agentId)) }}>
-              {avatarEmoji(employees.find((e) => e.id === thinkingNow.agentId))}
+        {thinkingAgents.map((ta) => (
+          <div className="msg-row agent" key={ta.agentId}>
+            <div className="msg-avatar" style={{ background: avatarGrad(employees.find((e) => e.id === ta.agentId)) }}>
+              {avatarEmoji(employees.find((e) => e.id === ta.agentId))}
             </div>
             <div className="msg-body">
               <div className="msg-meta">
-                <span className="m-name">{thinkingNow.agentName}</span>
+                <span className="m-name">{ta.agentName}</span>
               </div>
               <div className="typing-bubble">
                 <span className="typing-dots">
@@ -547,17 +680,17 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
                   <i />
                   <i />
                 </span>
-                {thinkingNow.detail || "正在思考…"}
-                {thinkingNow.startedAt ? (
+                {ta.detail || "正在思考…"}
+                {ta.startedAt ? (
                   <span className="typing-elapsed">
                     {" "}
-                    · 已等待 {Math.max(0, Math.round((nowTick - thinkingNow.startedAt) / 1000))}s
+                    · 已等待 {Math.max(0, Math.round((nowTick - ta.startedAt) / 1000))}s
                   </span>
                 ) : null}
               </div>
             </div>
           </div>
-        ) : null}
+        ))}
         {approvals.map((a) => (
           <ApprovalCard key={a.approval_id} approval={a} channelId={channel.id} />
         ))}
@@ -579,7 +712,7 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
             }}
             onKeyDown={onKeyDown}
           />
-          <div className="composer-tools">
+          <div className="composer-tools" ref={composerToolsRef}>
             <button className="tool-btn" onClick={() => insertTool("@")} title="@ 提及员工">
               <Icon name="at" />
             </button>
@@ -598,7 +731,7 @@ export function ChatView({ onOpenProfile, onOpenModels }: Props) {
             <Icon name="send" />
           </button>
         </div>
-        <div id="popover-slot">
+        <div id="popover-slot" ref={popoverRef}>
           {pop && pop.kind === "mention" && mentionItems.length > 0 ? (
             <div className="popover">
               <div className="pop-head">@ 提及员工 · 只唤醒被 @ 的人</div>

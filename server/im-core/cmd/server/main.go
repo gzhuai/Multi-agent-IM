@@ -23,12 +23,27 @@ type agentFollowupChain struct {
 }
 
 func (c agentFollowupChain) DispatchAgentMessage(ctx context.Context, msg *domain.Message) {
+	if c.dispatcher != nil {
+		c.dispatcher.OnAgentMessage(ctx, msg) // 平台级观察（如群主结项汇报 → 自动关闭督促）
+	}
 	if c.workflow != nil && c.workflow.HandleAgentReply(ctx, msg) {
 		return
 	}
 	if c.dispatcher != nil {
 		c.dispatcher.DispatchAgentMessage(ctx, msg)
 	}
+}
+
+// asyncWrapUp 把结项汇报请求异步下发：群主整轮执行可能要数十秒，HTTP 请求立即返回。
+type asyncWrapUp struct{ dispatcher *service.V3Dispatcher }
+
+func (a asyncWrapUp) DispatchWrapUp(_ context.Context, channelID string) error {
+	go func() {
+		if err := a.dispatcher.DispatchWrapUp(context.Background(), channelID); err != nil {
+			log.Printf("[wrapup] dispatch failed for channel=%s: %v", channelID, err)
+		}
+	}()
+	return nil
 }
 
 func main() {
@@ -85,7 +100,16 @@ func main() {
 	reviewSvc := service.NewReviewWorkflowService(pgStore, v3Dispatcher, hub)
 
 	// v3: 督促定时器（真实下发：群主经 Adapter Host 收到督促信封）
-	nudgeScheduler := service.NewNudgeScheduler(pgStore, service.NudgeDispatcherFunc(v3Dispatcher.DispatchNudge))
+	// 下发要等群主整轮执行完（OpenClaw/Hermes 可能数分钟），异步执行，避免 Tick 被单个频道卡住。
+	nudgeScheduler := service.NewNudgeScheduler(pgStore, service.NudgeDispatcherFunc(
+		func(_ context.Context, channelID, ownerID string, checks int) error {
+			go func() {
+				if err := v3Dispatcher.DispatchNudge(context.Background(), channelID, ownerID, checks); err != nil {
+					log.Printf("[nudge] dispatch failed for channel=%s: %v", channelID, err)
+				}
+			}()
+			return nil
+		}))
 
 	// Channel message handler: v3 路由（@谁触发谁 / 未 @ 群主兜底 / 私聊直连）。
 	// 旧的「一条消息触发全频道所有 Agent」逻辑已被 v3 路由取代。
@@ -125,7 +149,7 @@ func main() {
 	webhookHandler := handler.NewWebhookHandler(msgService, hub)
 	exportHandler := handler.NewExportHandler(msgService)
 	employeeHandler := handler.NewEmployeeHandler(employeeSvc)
-	conversationV3Handler := handler.NewConversationV3Handler(conversationV3Svc, nudgeScheduler)
+	conversationV3Handler := handler.NewConversationV3Handler(conversationV3Svc, nudgeScheduler, asyncWrapUp{dispatcher: v3Dispatcher})
 	configHandler := handler.NewConfigHandler(configSvc)
 	approvalHandler := handler.NewApprovalHandler(adapterSender)
 	opsHandler := handler.NewOpsHandler(adapterSender)
@@ -134,6 +158,8 @@ func main() {
 	reviewHandler := handler.NewReviewHandler(reviewSvc)
 	quickPromptSvc := service.NewQuickPromptService(pgStore)
 	quickPromptHandler := handler.NewQuickPromptHandler(quickPromptSvc)
+	workspaceSvc := service.NewWorkspaceService(pgStore)
+	workspaceHandler := handler.NewWorkspaceHandler(workspaceSvc)
 
 	// Routes
 	mux := http.NewServeMux()
@@ -176,6 +202,7 @@ func main() {
 	mux.HandleFunc("/api/reviews/", reviewHandler.ServeHTTP)
 	mux.HandleFunc("/api/quick-prompts", quickPromptHandler.ServeHTTP)
 	mux.HandleFunc("/api/quick-prompts/", quickPromptHandler.ServeHTTP)
+	mux.HandleFunc("/api/workspaces/", workspaceHandler.ServeHTTP)
 
 	server := &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),

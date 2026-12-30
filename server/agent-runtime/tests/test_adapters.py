@@ -21,6 +21,7 @@ from adapters.base import (
     envelope_target,
     envelope_text,
     make_event,
+    requester_report_hint,
 )
 from adapters.claude_code import ClaudeCodeAdapter, parse_claude_cli_output
 from adapters.docs import build_soul_md, safe_doc_name, write_role_docs
@@ -29,6 +30,17 @@ from adapters.local_dev import LocalDevAdapter
 from adapters.openclaw import OpenClawAdapter, parse_openclaw_agent_output
 from adapters.hermes import HermesAdapter, parse_hermes_cli_output
 from adapters.codex import CodexAdapter, parse_codex_exec_output
+from adapters.deepseek_harness import (
+    DEFAULT_DSH_BIN,
+    DEFAULT_PERMISSION_MODE,
+    DEFAULT_PROFILE,
+    DEFAULT_TIMEOUT_S,
+    UNAVAILABLE_MSG,
+    DeepSeekHarnessAdapter,
+    load_session_state,
+    parse_dsh_headless_output,
+    save_session_state,
+)
 
 
 # ── 测试工具 ──────────────────────────────────────────────────────────────────
@@ -451,6 +463,32 @@ async def test_openclaw_send_success_args_and_prompt(tmp_path, monkeypatch):
     assert reply["meta"]["real"] is True
     assert reply["meta"]["tool_blocks"][0]["name"] == "openclaw agent"
     assert "oc-session-1" in reply["meta"]["tool_blocks"][0]["target"]
+    assert [e["event"] for e in events] == ["thinking", "agent_done"]
+
+
+async def test_openclaw_empty_payloads_skips_reply(tmp_path, monkeypatch):
+    """OpenClaw 返回空 payloads（如 agent 选择 NO_REPLY / 只做工具调用）时不要回传原始 JSON。"""
+    monkeypatch.delenv("OPENCLAW_BASE_URL", raising=False)
+    empty = json.dumps({
+        "payloads": [],
+        "meta": {
+            "durationMs": 100,
+            "agentMeta": {"sessionId": "oc-session-empty", "provider": "deepseek", "model": "deepseek-v4-flash"},
+        },
+    })
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = OpenClawAdapter(
+        ctx, which=lambda _n: None, runner=_fake_oc_runner(output=empty),
+        state_dir=str(tmp_path / "oc"), api_key="sk-test",
+    )
+    placement = await adapter.provision({"agent_id": "emp_oc", "name": "索菲娅", "workspace": str(tmp_path / "ws_oc")})
+    placement["config"]["require_approval"] = False
+
+    result = await adapter.send(placement, make_envelope("系统提示", emp_id="emp_oc", emp_name="索菲娅"))
+    assert result["dispatched"] is True
+    assert result["reply_text"] == ""
+    assert result.get("empty_reply") is True
+    assert replies == [], "空 payloads 不应把原始 CLI JSON 当成员工消息发到频道"
     assert [e["event"] for e in events] == ["thinking", "agent_done"]
 
 
@@ -900,6 +938,53 @@ async def test_local_dev_uses_soul_from_envelope_when_file_missing(tmp_path):
     assert "铁腕但温柔的项目经理" in seen["sys"]
 
 
+# ── 员工间接力：完成回报派活人（@ 派活人）────────────────────────────────────
+
+def test_requester_report_hint_only_for_agent_sender():
+    human_env = make_envelope("hi")
+    assert requester_report_hint(human_env) == ""
+    assert requester_report_hint({**human_env, "from": {"type": "human", "id": "u1", "name": "郜老师"}}) == ""
+    agent_env = {**human_env, "from": {"type": "agent", "id": "emp_sofia", "name": "索菲娅"}}
+    hint = requester_report_hint(agent_env)
+    assert "@索菲娅" in hint and "汇报" in hint
+
+
+def test_adapters_prompt_includes_requester_hint(tmp_path):
+    env = make_envelope("核对一下合计", emp_id="emp_data", emp_name="雅典娜")
+    env["from"] = {"type": "agent", "id": "emp_sofia", "name": "索菲娅"}
+    ws = str(tmp_path)
+    for prompt in (
+        OpenClawAdapter._build_prompt(env, ws),
+        HermesAdapter._build_prompt(env, ws),
+        ClaudeCodeAdapter._build_prompt(env),
+        CodexAdapter._build_prompt(env, ws),
+        DeepSeekHarnessAdapter._build_prompt(env, ws),
+    ):
+        assert "@索菲娅" in prompt
+        assert "汇报" in prompt
+        # 平台约定：结项时输出固定格式的【结项汇报】卡片
+        assert "【结项汇报】" in prompt
+        assert "产出位置" in prompt
+        assert "待排版内容" in prompt
+        # 协作约定：不要用脚本直连 ingest 重复派活
+        assert "不要用脚本" in prompt
+
+
+async def test_local_dev_prompt_includes_requester_hint(tmp_path):
+    seen = {}
+
+    async def fake_llm(system_prompt, messages):
+        seen["sys"] = system_prompt
+        return "收到"
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = LocalDevAdapter(ctx, llm_fn=fake_llm)
+    env = make_envelope("交给你", emp_id="emp_x", emp_name="盖茨")
+    env["from"] = {"type": "agent", "id": "emp_sofia", "name": "索菲娅"}
+    await adapter.send({"agent_id": "emp_x"}, env)
+    assert "@索菲娅" in seen["sys"]
+
+
 # ── HermesAdapter（v3.1 联调）：本机 hermes CLI 真实员工（一员工一 profile）─────
 
 def test_parse_hermes_cli_output():
@@ -909,6 +994,19 @@ def test_parse_hermes_cli_output():
     assert out["session_id"] == "20261224_164542_e122da"
     assert parse_hermes_cli_output("\x1b[32m完成\x1b[0m")["text"] == "完成"
     assert parse_hermes_cli_output("") == {"text": "", "session_id": ""}
+    # Hermes CLI 的本地 diff 预览 / 工具进度行不应混进最终回复
+    noisy = (
+        "  ┊ review diff\n"
+        "a//Users/x/SKILL.md → b//Users/x/SKILL.md\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-旧内容\n"
+        "+新内容\n"
+        " 上下文行\n"
+        "实际回复第一行\n"
+        "  ┊ 💻 $ ls\n"
+        "实际回复第二行\n"
+    )
+    assert parse_hermes_cli_output(noisy)["text"] == "实际回复第一行\n实际回复第二行"
 
 
 def test_hermes_registered():
@@ -1399,3 +1497,675 @@ async def test_local_dev_includes_review_material_in_system_prompt(tmp_path):
     await adapter.send({"agent_id": "emp_r"}, env)
     assert "评审工作流材料" in seen["sys"]
     assert "文档全文内容XYZ" in seen["sys"]
+
+
+# ── DeepSeek Harness（DSH，v3.1）：`dsh --profile headless --json` 输出解析 ─────
+
+def test_parse_dsh_headless_output():
+    assert DEFAULT_DSH_BIN == "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+    assert DEFAULT_PROFILE == "headless"
+    assert DEFAULT_PERMISSION_MODE == "workspace-write"
+    assert DEFAULT_TIMEOUT_S == 1800.0
+    assert "dsh" in UNAVAILABLE_MSG
+
+    session_id = "session-dd5f9086-588d-45f5-bfd2-ed2c55612bef"
+    stdout = "\n".join([
+        json.dumps({"type": "session", "sessionId": session_id}),
+        json.dumps({"type": "status", "phase": "run_start"}),
+        json.dumps({"type": "status", "phase": "step_start", "step": 1}),
+        json.dumps({"type": "thinking", "text": "用户要求只回复两个字：收到"}),
+        json.dumps({"type": "text", "text": "收到"}),
+        json.dumps({"type": "status", "phase": "step_end", "step": 1,
+                    "usage": {"inputTokens": 6000, "outputTokens": 112, "totalTokens": 6112}}),
+        json.dumps({"type": "status", "phase": "run_end"}),
+        json.dumps({"type": "final", "sessionId": session_id,
+                    "reason": {"kind": "completed"}, "text": "收到"}),
+    ])
+    out = parse_dsh_headless_output(stdout)
+    assert out["text"] == "收到"
+    assert out["session_id"] == session_id
+    assert out["usage"]["totalTokens"] == 6112
+    assert out["reason"] == "completed"
+
+    # 无 final：拼接 text 片段，session 来自 session 行
+    no_final = "\n".join([
+        json.dumps({"type": "session", "sessionId": "session-abc"}),
+        json.dumps({"type": "text", "text": "第一段"}),
+        json.dumps({"type": "text", "text": "第二段"}),
+    ])
+    out2 = parse_dsh_headless_output(no_final)
+    assert out2["text"] == "第一段\n第二段"
+    assert out2["session_id"] == "session-abc"
+    assert out2["reason"] == ""
+
+    # final.text 为空时回退到收集的 text 片段
+    empty_final = "\n".join([
+        json.dumps({"type": "text", "text": "拼接内容"}),
+        json.dumps({"type": "final", "sessionId": "session-x",
+                    "reason": {"kind": "completed"}, "text": ""}),
+    ])
+    out3 = parse_dsh_headless_output(empty_final)
+    assert out3["text"] == "拼接内容"
+    assert out3["session_id"] == "session-x"
+
+    # 非 JSON / ANSI 行忽略
+    noisy = "\x1b[32m[info]\x1b[0m booting\n" + json.dumps({"type": "text", "text": "完成"})
+    assert parse_dsh_headless_output(noisy)["text"] == "完成"
+    ansi_json = "\x1b[32m" + json.dumps({"type": "text", "text": "彩色"}) + "\x1b[0m\n"
+    assert parse_dsh_headless_output(ansi_json)["text"] == "彩色"
+
+    assert parse_dsh_headless_output("not json\n") == {
+        "text": "", "session_id": "", "usage": {}, "reason": "",
+    }
+
+
+# ── DeepSeekHarnessAdapter（DSH）：本机 dsh CLI 真实执行工人 ────────────────────
+
+def _dsh_ndjson(text="收到，任务完成。", session="session-dd5f9086"):
+    return "\n".join([
+        json.dumps({"type": "session", "sessionId": session}),
+        json.dumps({"type": "thinking", "text": "思考中"}),
+        json.dumps({"type": "text", "text": text}),
+        json.dumps({"type": "final", "sessionId": session,
+                    "reason": {"kind": "completed"}, "text": text}),
+    ])
+
+
+def _fake_dsh_runner(calls=None, *, output=None, rc=0, stderr="", exc=None):
+    async def run(args, stdin_text, cwd):
+        if calls is not None:
+            calls.append({"args": list(args), "stdin": stdin_text, "cwd": cwd})
+        if exc is not None:
+            raise exc
+        return rc, output if output is not None else _dsh_ndjson(), stderr
+    return run
+
+
+def test_deepseek_harness_registered():
+    assert "deepseek_harness" in ADAPTER_REGISTRY
+    assert get_adapter_class("deepseek_harness") is DeepSeekHarnessAdapter
+
+
+def test_dsh_resolve_bin_precedence(tmp_path, monkeypatch):
+    import adapters.deepseek_harness as dsh_mod
+
+    monkeypatch.delenv("DSH_BIN", raising=False)
+    ctx, _, _ = make_ctx(tmp_path)
+    bin_env = tmp_path / "dsh-env"
+    bin_cfg = tmp_path / "dsh-cfg"
+    bin_which = tmp_path / "dsh-which"
+    for p in (bin_env, bin_cfg, bin_which):
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+        p.chmod(0o755)
+
+    # env DSH_BIN 优先于 dsh_bin 与 which
+    monkeypatch.setenv("DSH_BIN", str(bin_env))
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: str(bin_which), dsh_bin=str(bin_cfg),
+    )
+    assert adapter.resolve_dsh_bin() == str(bin_env)
+    assert adapter.is_available() is True
+
+    # 其次显式 dsh_bin，优先于 which
+    monkeypatch.delenv("DSH_BIN", raising=False)
+    assert adapter.resolve_dsh_bin() == str(bin_cfg)
+
+    # 显式 dsh_bin 不存在 → 不可用（不回退 which / 默认 app 路径）
+    missing = DeepSeekHarnessAdapter(ctx, which=lambda _n: None, dsh_bin="/nonexistent")
+    assert missing.resolve_dsh_bin() == ""
+    assert missing.is_available() is False
+
+    # 未显式指定 → which("dsh")
+    monkeypatch.setattr(dsh_mod, "DEFAULT_DSH_BIN", "/nonexistent/default")
+    via_which = DeepSeekHarnessAdapter(
+        ctx, which=lambda name: str(bin_which) if name == "dsh" else None,
+    )
+    assert via_which.resolve_dsh_bin() == str(bin_which)
+
+    # 最后回退默认 app 路径（存在才返回）
+    monkeypatch.setattr(dsh_mod, "DEFAULT_DSH_BIN", str(bin_env))
+    default_only = DeepSeekHarnessAdapter(ctx, which=lambda _n: None)
+    assert default_only.resolve_dsh_bin() == str(bin_env)
+    assert default_only.is_available() is True
+
+    # 注入 runner 即视为可用
+    injected = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, dsh_bin="/nonexistent", runner=_fake_dsh_runner(),
+    )
+    assert injected.is_available() is True
+
+
+async def test_dsh_non_executable_bin_unavailable(tmp_path, monkeypatch):
+    import adapters.deepseek_harness as dsh_mod
+
+    monkeypatch.delenv("DSH_BIN", raising=False)
+    bad = tmp_path / "dsh-noexec"
+    bad.write_text("#!/bin/sh\n", encoding="utf-8")
+    bad.chmod(0o644)
+    assert not os.access(str(bad), os.X_OK)
+
+    ctx, events, _ = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(ctx, which=lambda _n: None, dsh_bin=str(bad))
+    assert adapter.resolve_dsh_bin() == ""
+    assert adapter.is_available() is False
+    with pytest.raises(AdapterUnavailableError):
+        await adapter.provision({"agent_id": "emp_dsh", "name": "深觅"})
+    with pytest.raises(AdapterUnavailableError):
+        await adapter.send({"agent_id": "emp_dsh"}, make_envelope("hi", emp_id="emp_dsh"))
+    assert events == []
+
+    # 默认 app 路径存在但不可执行 → 同样不可用
+    monkeypatch.setattr(dsh_mod, "DEFAULT_DSH_BIN", str(bad))
+    default_only = DeepSeekHarnessAdapter(ctx, which=lambda _n: None)
+    assert default_only.resolve_dsh_bin() == ""
+    assert default_only.is_available() is False
+
+    # 即使绕过预检，_default_run 的 PermissionError 也映射为 AdapterUnavailableError
+    with pytest.raises(AdapterUnavailableError):
+        await adapter._default_run([str(bad)], "", str(tmp_path))
+
+
+async def test_dsh_provision_reads_nested_placement_config(tmp_path):
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(ctx, which=lambda _n: None, runner=_fake_dsh_runner())
+
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh",
+        "name": "深觅",
+        "config": {
+            "require_approval": False,
+            "permission_mode": "read-only",
+            "dsh_profile": "custom",
+            "timeout_s": 120,
+        },
+    })
+    cfg = placement["config"]
+    assert cfg["dsh_profile"] == "custom"
+    assert cfg["permission_mode"] == "read-only"
+    assert cfg["require_approval"] is False
+    assert cfg["timeout_s"] == 120
+
+    # 顶层 spec 优先于嵌套 placement.config
+    placement2 = await adapter.provision({
+        "agent_id": "emp_dsh2",
+        "name": "深觅二号",
+        "dsh_profile": "top",
+        "permission_mode": "workspace-write",
+        "require_approval": True,
+        "config": {
+            "dsh_profile": "nested",
+            "permission_mode": "read-only",
+            "require_approval": False,
+            "timeout_s": 60,
+        },
+    })
+    cfg2 = placement2["config"]
+    assert cfg2["dsh_profile"] == "top"
+    assert cfg2["permission_mode"] == "workspace-write"
+    assert cfg2["require_approval"] is True
+    assert cfg2["timeout_s"] == 60
+
+
+async def test_dsh_provision_writes_docs_and_config(tmp_path):
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(ctx, which=lambda _n: None, runner=_fake_dsh_runner())
+
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh",
+        "name": "深觅",
+        "role": "研究助理",
+        "soul": "先给证据再给结论",
+        "role_docs": ["角色设定.md"],
+    })
+    assert placement["agent_id"] == "emp_dsh"
+    assert placement["platform"] == "deepseek_harness"
+    assert placement["endpoint"] == "cli://local/deepseek-harness"
+    assert placement["channels"] == ["内部 IM"]
+    assert placement["status"] == "active"
+    ws = placement["workspace"]
+    assert ws == os.path.join(ctx.data_dir, "deepseek_harness", "emp_dsh", "workspace")
+    cfg = placement["config"]
+    assert cfg["dsh_profile"] == "headless"
+    assert cfg["permission_mode"] == "workspace-write"
+    assert cfg["require_approval"] is True
+    assert cfg["docs"] == ["SOUL.md", "角色设定.md"]
+    assert os.path.isfile(os.path.join(ws, "SOUL.md"))
+    with open(os.path.join(ws, "SOUL.md"), encoding="utf-8") as f:
+        soul_md = f.read()
+    assert "深觅" in soul_md and "先给证据再给结论" in soul_md
+    assert os.path.isfile(os.path.join(ws, "角色设定.md"))
+
+    # 显式配置覆盖默认值
+    ws2 = str(tmp_path / "ws_dsh2")
+    placement2 = await adapter.provision({
+        "agent_id": "emp_dsh2", "name": "深觅二号", "workspace": ws2,
+        "dsh_profile": "research", "permission_mode": "read-only",
+        "require_approval": False,
+    })
+    assert placement2["workspace"] == ws2
+    assert placement2["config"]["dsh_profile"] == "research"
+    assert placement2["config"]["permission_mode"] == "read-only"
+    assert placement2["config"]["require_approval"] is False
+
+    with pytest.raises(AdapterError):
+        await adapter.provision({"name": "无 id"})
+
+
+async def test_dsh_send_success_args_and_prompt(tmp_path):
+    calls = []
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=_fake_dsh_runner(calls=calls), dsh_bin="dsh",
+    )
+    ws = str(tmp_path / "ws_dsh")
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": ws,
+        "soul": "严谨的研究助理",
+    })
+    placement["config"]["require_approval"] = False
+    calls.clear()
+
+    env = make_envelope("整理一下本周进展", emp_id="emp_dsh", emp_name="深觅")
+    env["to_employee"]["soul"] = "严谨的研究助理"
+    result = await adapter.send(placement, env)
+
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "收到，任务完成。"
+    assert result["session_id"] == "session-dd5f9086"
+    assert result["duration_s"] >= 0
+    assert len(calls) == 1
+    call = calls[0]
+    args = call["args"]
+    prompt = args[-1]
+    assert args == [
+        "dsh", "--profile", "headless", "--json",
+        "--permission-mode", "workspace-write",
+        "--approval-policy", "never",
+        prompt,
+    ]
+    assert call["stdin"] == ""
+    assert call["cwd"] == ws
+    assert "整理一下本周进展" in prompt
+    assert "严谨的研究助理" in prompt
+    assert "来自 你" in prompt
+    assert "[你] 早上好" in prompt  # 最近对话
+    reply = replies[0]
+    assert reply["content"] == "收到，任务完成。"
+    assert reply["sender_id"] == "emp_dsh"
+    assert reply["sender_name"] == "深觅"
+    assert reply["channel_id"] == "g_album"
+    assert reply["meta"]["real"] is True
+    block = reply["meta"]["tool_blocks"][0]
+    assert block["type"] == "tool"
+    assert block["name"] == "dsh headless"
+    assert block["target"] == "session session-dd5f9086"
+    assert block["status"].endswith("s")
+    assert [e["event"] for e in events] == ["thinking", "agent_done"]
+    assert events[0]["agent_id"] == "emp_dsh"
+    assert events[0]["payload"] == {
+        "channel_id": "g_album", "connector": "deepseek_harness", "profile": "headless",
+    }
+
+
+async def test_dsh_send_custom_profile_and_empty_session(tmp_path):
+    calls = []
+    ctx, _, replies = make_ctx(tmp_path)
+    ws = str(tmp_path / "ws_dsh")
+
+    async def no_session_runner(args, stdin_text, cwd):
+        calls.append(list(args))
+        return 0, "\n".join([
+            json.dumps({"type": "text", "text": "第一段"}),
+            json.dumps({"type": "text", "text": "第二段"}),
+        ]), ""
+
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=no_session_runner, dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": ws,
+        "dsh_profile": "research", "permission_mode": "read-only",
+    })
+    placement["config"]["require_approval"] = False
+    result = await adapter.send(placement, make_envelope("查资料", emp_id="emp_dsh", emp_name="深觅"))
+
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "第一段\n第二段"
+    assert result["session_id"] == ""
+    args = calls[0]
+    assert args[:4] == ["dsh", "--profile", "research", "--json"]
+    assert args[args.index("--permission-mode") + 1] == "read-only"
+    assert args[args.index("--approval-policy") + 1] == "never"
+    block = replies[0]["meta"]["tool_blocks"][0]
+    assert block["target"] == "profile research"
+
+
+async def test_dsh_malformed_timeout_s_falls_back(tmp_path):
+    ctx, _, replies = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=_fake_dsh_runner(), dsh_bin="dsh",
+    )
+    placement = await adapter.provision({"agent_id": "emp_dsh", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+    placement["config"]["timeout_s"] = "not-a-number"
+
+    result = await adapter.send(placement, make_envelope("hi", emp_id="emp_dsh"))
+    assert result["dispatched"] is True
+    assert replies[0]["content"] == "收到，任务完成。"
+
+
+async def test_dsh_empty_text_sends_placeholder(tmp_path):
+    ctx, _, replies = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=_fake_dsh_runner(output="", rc=0), dsh_bin="dsh",
+    )
+    placement = await adapter.provision({"agent_id": "emp_dsh", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+
+    result = await adapter.send(placement, make_envelope("hi", emp_id="emp_dsh"))
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "（空输出）"
+    assert replies[0]["content"] == "（空输出）"
+
+
+async def test_dsh_requires_approval_and_denied_skips_cli(tmp_path, monkeypatch):
+    monkeypatch.delenv("DSH_REQUIRE_APPROVAL", raising=False)
+    calls = []
+    ctx, events, replies = make_ctx(tmp_path)
+    host = AdapterHost(ctx, adapters={
+        "deepseek_harness": DeepSeekHarnessAdapter(
+            ctx, which=lambda _n: None, runner=_fake_dsh_runner(calls=calls), dsh_bin="dsh",
+        ),
+    })
+    status, placement = await host.handle_post("/adapters/deepseek_harness/provision", {
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws_dsh"),
+    })
+    assert status == 200
+    send_task = asyncio.create_task(host.handle_post("/adapters/deepseek_harness/send", {
+        "placement": placement,
+        "envelope": make_envelope("跑一下测试", emp_id="emp_dsh", emp_name="深觅"),
+    }))
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    assert calls == []
+    needed = next(e for e in events if e["event"] == "approval_needed")["payload"]
+    assert needed["tool_name"] == "dsh headless"
+    assert needed["risk_level"] == "high"
+    assert "跑一下测试" in needed["action_description"]
+    assert needed["tool_params"]["profile"] == "headless"
+    assert needed["tool_params"]["workspace"] == placement["workspace"]
+    assert "深觅" in needed["tool_params"]["prompt"]
+    assert await ctx.approvals.resolve(needed["approval_id"], False, comment="先别跑") is True
+
+    status, result = await asyncio.wait_for(send_task, 2)
+    assert status == 200
+    assert result["dispatched"] is False
+    assert result["approved"] is False
+    assert calls == []
+    assert replies[0]["content"] == "❌ 操作未获人类批准（已拒绝或超时），本次任务已取消。"
+    assert [e["event"] for e in events] == ["approval_needed", "approval_denied", "agent_done"]
+
+
+async def test_dsh_approval_granted_runs_cli(tmp_path, monkeypatch):
+    monkeypatch.delenv("DSH_REQUIRE_APPROVAL", raising=False)
+    calls = []
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=_fake_dsh_runner(calls=calls), dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws_dsh"),
+    })
+    send_task = asyncio.create_task(adapter.send(
+        placement, make_envelope("改一下文档", emp_id="emp_dsh", emp_name="深觅"),
+    ))
+    assert await _wait_for(lambda: any(e["event"] == "approval_needed" for e in events))
+    assert calls == []
+    approval_id = next(e for e in events if e["event"] == "approval_needed")["payload"]["approval_id"]
+    assert await ctx.approvals.resolve(approval_id, True, comment="可以", actor="u1") is True
+
+    result = await asyncio.wait_for(send_task, 2)
+    assert result["dispatched"] is True
+    assert len(calls) == 1
+    assert replies[0]["content"] == "收到，任务完成。"
+    assert [e["event"] for e in events] == [
+        "approval_needed", "approval_granted", "thinking", "agent_done",
+    ]
+
+
+async def test_dsh_unavailable_raises_503(tmp_path, monkeypatch):
+    monkeypatch.delenv("DSH_BIN", raising=False)
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(ctx, which=lambda _n: None, dsh_bin="/nonexistent")
+    assert await adapter.health_check() is False
+
+    with pytest.raises(AdapterUnavailableError):
+        await adapter.provision({"agent_id": "emp_dsh", "name": "深觅"})
+    with pytest.raises(AdapterUnavailableError):
+        await adapter.send(
+            {"agent_id": "emp_dsh"}, make_envelope("hi", emp_id="emp_dsh"),
+        )
+
+    # HTTP 层映射为 503 + unavailable 标记
+    host = AdapterHost(ctx, adapters={"deepseek_harness": adapter})
+    status, data = await host.handle_post(
+        "/adapters/deepseek_harness/provision", {"agent_id": "emp_dsh", "name": "深觅"},
+    )
+    assert status == 503 and data.get("unavailable") is True
+
+
+async def test_dsh_nonzero_exit_without_text_raises(tmp_path):
+    ctx, _, replies = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None,
+        runner=_fake_dsh_runner(output="", rc=1, stderr="\x1b[31mboom\x1b[0m"),
+        dsh_bin="dsh",
+    )
+    placement = await adapter.provision({"agent_id": "emp_dsh", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.send(placement, make_envelope("hi", emp_id="emp_dsh"))
+    message = str(exc.value)
+    assert "dsh CLI 退出码 1" in message
+    assert "boom" in message
+    assert "\x1b" not in message
+    assert replies == []
+
+
+async def test_dsh_failure_emits_agent_error(tmp_path):
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None,
+        runner=_fake_dsh_runner(output="", rc=1, stderr="boom"),
+        dsh_bin="dsh",
+    )
+    placement = await adapter.provision({"agent_id": "emp_dsh", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+
+    with pytest.raises(AdapterError):
+        await adapter.send(placement, make_envelope("hi", emp_id="emp_dsh"))
+    assert [e["event"] for e in events] == ["thinking", "agent_error"]
+    assert events[0]["agent_id"] == "emp_dsh"
+    payload = events[-1]["payload"]
+    assert payload["channel_id"] == "g_album"
+    assert "boom" in payload["error"]
+    assert "退出码 1" in payload["error"]
+    assert replies == []
+
+
+async def test_dsh_runner_exception_emits_agent_error(tmp_path):
+    ctx, events, replies = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None,
+        runner=_fake_dsh_runner(exc=AdapterError("dsh CLI 超时（1s）")),
+        dsh_bin="dsh",
+    )
+    placement = await adapter.provision({"agent_id": "emp_dsh", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+
+    with pytest.raises(AdapterError) as exc:
+        await adapter.send(placement, make_envelope("hi", emp_id="emp_dsh"))
+    assert "超时" in str(exc.value)
+    assert [e["event"] for e in events] == ["thinking", "agent_error"]
+    payload = events[-1]["payload"]
+    assert payload["channel_id"] == "g_album"
+    assert "超时" in payload["error"]
+    assert replies == []
+
+
+async def test_dsh_runner_error(tmp_path):
+    ctx, events, _ = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None,
+        runner=_fake_dsh_runner(exc=OSError("dsh not found")), dsh_bin="dsh",
+    )
+    placement = await adapter.provision({"agent_id": "emp_dsh", "workspace": str(tmp_path / "ws")})
+    placement["config"]["require_approval"] = False
+    with pytest.raises(AdapterError):
+        await adapter.send(placement, make_envelope("hi", emp_id="emp_dsh"))
+    assert [e["event"] for e in events] == ["thinking", "agent_error"]
+    assert "dsh not found" in events[-1]["payload"]["error"]
+
+
+# ── DeepSeekHarnessAdapter（DSH）会话连续性：员工 × 频道 ────────────────────────
+
+async def test_dsh_session_reused_per_channel(tmp_path):
+    calls = []
+    session_ids = ["s1", "s1", "s3"]
+
+    async def session_runner(args, stdin_text, cwd):
+        calls.append(list(args))
+        return 0, _dsh_ndjson(session=session_ids[len(calls) - 1]), ""
+
+    ctx, _, _ = make_ctx(tmp_path)
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=session_runner, dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws"),
+    })
+    placement["config"]["require_approval"] = False
+
+    r1 = await adapter.send(
+        placement, make_envelope("第一句", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert r1["dispatched"] is True
+    assert r1["session_id"] == "s1"
+    assert "--session-id" not in calls[0]
+
+    r2 = await adapter.send(
+        placement, make_envelope("第二句", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert r2["session_id"] == "s1"
+    idx = calls[1].index("--session-id")
+    assert calls[1][idx + 1] == "s1"
+    assert calls[1][-1] != "s1"  # prompt 仍在参数末尾
+
+    # 换到另一个频道：不复用 g_album 的 session
+    r3 = await adapter.send(
+        placement, make_envelope("别的频道", channel_id="g_other", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert r3["session_id"] == "s3"
+    assert "--session-id" not in calls[2]
+
+    state_path = os.path.join(ctx.data_dir, "deepseek_harness", "emp_dsh", "sessions.json")
+    with open(state_path, encoding="utf-8") as f:
+        assert json.load(f) == {"g_album": "s1", "g_other": "s3"}
+    assert load_session_state(ctx.data_dir, "emp_dsh") == {"g_album": "s1", "g_other": "s3"}
+
+
+async def test_dsh_stale_session_retries_without_session_id(tmp_path):
+    calls = []
+    ctx, events, replies = make_ctx(tmp_path)
+    save_session_state(ctx.data_dir, "emp_dsh", {"g_album": "s_old"})
+
+    async def stale_then_ok(args, stdin_text, cwd):
+        calls.append(list(args))
+        if "--session-id" in args:
+            assert args[args.index("--session-id") + 1] == "s_old"
+            return 1, "", (
+                'dsh: session "s_old" does not exist; '
+                "omit --session-id to start a new Session"
+            )
+        return 0, _dsh_ndjson(text="重新开始", session="s_new"), ""
+
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=stale_then_ok, dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws"),
+    })
+    placement["config"]["require_approval"] = False
+
+    result = await adapter.send(
+        placement, make_envelope("继续", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "重新开始"
+    assert result["session_id"] == "s_new"
+    assert len(calls) == 2
+    assert "--session-id" in calls[0]
+    assert "--session-id" not in calls[1]
+    assert [e["event"] for e in events] == ["thinking", "agent_done"]
+    assert replies[0]["content"] == "重新开始"
+
+    state_path = os.path.join(ctx.data_dir, "deepseek_harness", "emp_dsh", "sessions.json")
+    with open(state_path, encoding="utf-8") as f:
+        assert json.load(f) == {"g_album": "s_new"}
+    assert load_session_state(ctx.data_dir, "emp_dsh") == {"g_album": "s_new"}
+
+
+async def test_dsh_generic_failure_with_session_does_not_retry(tmp_path):
+    calls = []
+    ctx, events, replies = make_ctx(tmp_path)
+    save_session_state(ctx.data_dir, "emp_dsh", {"g_album": "s_old"})
+
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None,
+        runner=_fake_dsh_runner(calls=calls, output="", rc=1, stderr="HTTP 401 unauthorized"),
+        dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws"),
+    })
+    placement["config"]["require_approval"] = False
+
+    with pytest.raises(AdapterError):
+        await adapter.send(
+            placement,
+            make_envelope("继续", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+        )
+    assert len(calls) == 1
+    args = calls[0]["args"]
+    assert args[args.index("--session-id") + 1] == "s_old"
+    assert load_session_state(ctx.data_dir, "emp_dsh") == {"g_album": "s_old"}
+    assert [e["event"] for e in events] == ["thinking", "agent_error"]
+    assert "HTTP 401" in events[-1]["payload"]["error"]
+    assert replies == []
+
+
+async def test_dsh_session_state_survives_corrupt_file(tmp_path):
+    calls = []
+    ctx, _, replies = make_ctx(tmp_path)
+    state_dir = os.path.join(ctx.data_dir, "deepseek_harness", "emp_dsh")
+    os.makedirs(state_dir, exist_ok=True)
+    with open(os.path.join(state_dir, "sessions.json"), "w", encoding="utf-8") as f:
+        f.write("not-json")
+
+    adapter = DeepSeekHarnessAdapter(
+        ctx, which=lambda _n: None, runner=_fake_dsh_runner(calls=calls), dsh_bin="dsh",
+    )
+    placement = await adapter.provision({
+        "agent_id": "emp_dsh", "name": "深觅", "workspace": str(tmp_path / "ws"),
+    })
+    placement["config"]["require_approval"] = False
+
+    result = await adapter.send(
+        placement, make_envelope("hi", channel_id="g_album", emp_id="emp_dsh", emp_name="深觅"),
+    )
+    assert result["dispatched"] is True
+    assert result["reply_text"] == "收到，任务完成。"
+    assert len(calls) == 1
+    assert "--session-id" not in calls[0]
+    assert replies[0]["content"] == "收到，任务完成。"
+    assert load_session_state(ctx.data_dir, "emp_dsh") == {"g_album": "session-dd5f9086"}

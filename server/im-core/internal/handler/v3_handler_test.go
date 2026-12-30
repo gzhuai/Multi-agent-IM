@@ -304,6 +304,39 @@ func newConvHandlerForTest() (*ConversationV3Handler, *hConvStore) {
 	return NewConversationV3Handler(service.NewConversationV3Service(store), sched), store
 }
 
+type fakeWrapUp struct {
+	channels []string
+	err      error
+}
+
+func (f *fakeWrapUp) DispatchWrapUp(_ context.Context, channelID string) error {
+	f.channels = append(f.channels, channelID)
+	return f.err
+}
+
+func TestConversationV3Handler_WrapUp(t *testing.T) {
+	store := newHConvStore()
+	store.settings["ch1"] = &domain.ConversationSettings{OwnerID: "emp_cynthia"}
+	w := &fakeWrapUp{}
+	h := NewConversationV3Handler(service.NewConversationV3Service(store), nil, w)
+
+	rec := doReq(t, h, http.MethodPost, "/api/conversations/ch1/wrapup", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"ch1"}, w.channels)
+	m := decodeJSON(t, rec)
+	assert.Equal(t, true, m["ok"])
+	assert.Contains(t, m["message"], "结项汇报")
+
+	// 群主忙 → 409
+	w.err = service.ErrEmployeeBusy
+	assert.Equal(t, http.StatusConflict, doReq(t, h, http.MethodPost, "/api/conversations/ch1/wrapup", "").Code)
+	// 未配置 → 503
+	h2 := NewConversationV3Handler(service.NewConversationV3Service(store), nil)
+	assert.Equal(t, http.StatusServiceUnavailable, doReq(t, h2, http.MethodPost, "/api/conversations/ch1/wrapup", "").Code)
+	// 方法不允许
+	assert.Equal(t, http.StatusMethodNotAllowed, doReq(t, h, http.MethodGet, "/api/conversations/ch1/wrapup", "").Code)
+}
+
 func TestConversationV3Handler_Nudge(t *testing.T) {
 	h, store := newConvHandlerForTest()
 
